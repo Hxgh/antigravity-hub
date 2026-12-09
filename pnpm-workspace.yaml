@@ -1,0 +1,5 @@
+# Single-package repo: holds pnpm build & release-age policy (not a multi-package workspace).
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - lucide-react@1.88.0

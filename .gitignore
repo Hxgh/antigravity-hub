@@ -1,0 +1,62 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+build/
+target/
+src-tauri/target/
+src-tauri/gen/
+.vite/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment & Local Secrets (NEVER commit real tokens or private configs)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local Account Pool, OAuth Tokens, Sandboxes & Runtime Caches
+data/
+pool/
+accounts/
+sandboxes/
+backups/
+caches/
+*.db
+*.sqlite
+*.sqlite3
+*auth*.json
+!*example*.json
+!*fixture*.json
+!*schema*.json
+*token*
+*credentials*
+*secret*
+pool.json
+settings.json
+client-settings.json
+sessions.json
+window-state.json
+desktop-instance.port
+*.json.bak-*
+antigravity-*.json
+.t3/
+.gemini/
+.t3-antigravity-manager/
+
+# Logs & OS
+logs/
+*.log
+.DS_Store
+Thumbs.db

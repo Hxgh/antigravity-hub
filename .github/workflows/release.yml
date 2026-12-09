@@ -1,0 +1,239 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0; empty uses v<Cargo version>-build.<run>)"
+        required: false
+        type: string
+      publish_release:
+        description: "Create/update GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-release:
+    name: macOS 15+ (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check source privacy & archive cleanliness
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-public.mjs
+          archive_dir="$(mktemp -d)"
+          trap 'rm -rf "$archive_dir"' EXIT
+          git archive HEAD | tar -x -C "$archive_dir"
+          node scripts/check-public.mjs --tree "$archive_dir"
+
+      - name: Check compliance invariants
+        run: node scripts/check-compliance.mjs
+
+      - name: Compute release metadata
+        id: info
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          repo_lower="$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            pkg_ver="$(awk -F'"' '/^version =/{print $2; exit}' src-tauri/Cargo.toml)"
+            tag="v${pkg_ver}-build.${RUN_NUMBER}"
+          fi
+          version="${tag#v}"
+          bundle_version=""
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            bundle_version="$version"
+          fi
+          prerelease="false"
+          if [[ "$tag" == *-* ]]; then
+            prerelease="true"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "bundle_version=$bundle_version"
+            echo "prerelease=$prerelease"
+            echo "repo=$repo_lower"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.24.0
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust
+        run: rustup toolchain install 1.90.0 --profile minimal --target aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Sync app version
+        if: steps.info.outputs.bundle_version != ''
+        env:
+          BUNDLE_VERSION: ${{ steps.info.outputs.bundle_version }}
+        run: node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.version=process.env.BUNDLE_VERSION;fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');"
+
+      - name: Build macOS app & DMG
+        env:
+          REPO: ${{ steps.info.outputs.repo }}
+          VERSION: ${{ steps.info.outputs.version }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$APPLE_SIGN_ID" && -n "$APPLE_CERT_P12_BASE64" && -n "$APPLE_CERT_PASSWORD" ]]; then
+            keychain="$RUNNER_TEMP/signing.keychain-db"
+            kc_pass="$(openssl rand -base64 24)"
+            p12="$RUNNER_TEMP/cert.p12"
+            printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$p12"
+            security create-keychain -p "$kc_pass" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$kc_pass" "$keychain"
+            security import "$p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain"
+            security list-keychains -d user -s "$keychain" login.keychain-db
+            bash scripts/build-macos.sh --skip-install --dmg --out-dir dist-release --repo "$REPO" --version "$VERSION"
+          else
+            bash scripts/build-macos.sh --unsigned --skip-install --dmg --out-dir dist-release --repo "$REPO" --version "$VERSION"
+          fi
+
+      - name: Cleanup temporary keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Generate checksums, latest.json & release body
+        env:
+          TAG: ${{ steps.info.outputs.tag }}
+          VERSION: ${{ steps.info.outputs.version }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prev_tag="$(git tag -l 'v*' --merged HEAD --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          if [[ -n "$prev_tag" ]]; then
+            changelog="$(git log --no-merges --pretty=format:'- %s' "${prev_tag}..HEAD" | head -n 40 || true)"
+          else
+            changelog="$(git log --no-merges --pretty=format:'- %s' -n 20 || true)"
+          fi
+          if [[ -z "$changelog" ]]; then
+            changelog="- Initial release"
+          fi
+          export AH_CHANGELOG="$changelog"
+
+          cd dist-release
+          shasum -a 256 * > SHA256SUMS.txt
+          node - <<'JS'
+          const fs = require('fs');
+          const tag = process.env.TAG;
+          const version = process.env.VERSION;
+          const repo = process.env.REPO_FULL;
+          const notes = (process.env.AH_CHANGELOG || '').trim();
+          const sums = {};
+          for (const line of fs.readFileSync('SHA256SUMS.txt', 'utf8').split(/\r?\n/)) {
+            const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+            if (m) sums[m[2]] = m[1].toLowerCase();
+          }
+          const files = Object.keys(sums);
+          const pick = (suffix) => {
+            const name = files.find((f) => f.endsWith(suffix));
+            if (!name) return null;
+            return {
+              url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
+              sha256: sums[name],
+              size: fs.statSync(name).size,
+            };
+          };
+          const platforms = {};
+          const map = {
+            'darwin-aarch64': '_macos-arm64.app.tar.gz',
+            'darwin-aarch64-unsigned': '_macos-arm64-unsigned.app.tar.gz',
+            'darwin-aarch64-dmg': '_macos-arm64.dmg',
+            'darwin-aarch64-unsigned-dmg': '_macos-arm64-unsigned.dmg',
+          };
+          for (const [k, suffix] of Object.entries(map)) {
+            const item = pick(suffix);
+            if (item) platforms[k] = item;
+          }
+          const manifest = {
+            version,
+            tag,
+            pub_date: new Date().toISOString(),
+            notes,
+            url: `https://github.com/${repo}/releases/tag/${tag}`,
+            platforms,
+          };
+          fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2) + '\n');
+          JS
+
+          printf '%s\n' \
+            "### Downloads" \
+            "" \
+            "- **macOS 15+ (Apple Silicon)**: \`*-macos-arm64*.dmg\` / \`*-macos-arm64*.app.tar.gz\`" \
+            "" \
+            "Verify checksums against \`SHA256SUMS.txt\`." \
+            "" \
+            "## What's Changed" \
+            "$changelog" \
+            > ../release-notes.md
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-macos-arm64
+          path: dist-release/*
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.info.outputs.tag }}
+          name: ${{ steps.info.outputs.tag }}
+          prerelease: ${{ steps.info.outputs.prerelease }}
+          body_path: release-notes.md
+          files: dist-release/*
