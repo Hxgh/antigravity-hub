@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, Loader2, LogIn, RotateCw } from "lucide-react";
+import { Check, Copy, ExternalLink, Loader2, RotateCw } from "lucide-react";
 import type {
   AccountProxyConfig,
   OfficialLoginCompleteResult,
@@ -12,9 +12,10 @@ import {
   openAuthBrowserUrl,
   startOfficialLogin,
 } from "../api";
-import { copyTextToClipboard } from "../lib/clipboard";
 import { interpolate, useI18n } from "../lib/i18n";
 import { maskUrlCredentials } from "../lib/format";
+import { useCopyFeedback } from "../lib/use-copy-feedback";
+import { AccountIssueAlert } from "./AccountIssueDetails";
 import { SettingGroup, SettingRow } from "./SettingPrimitives";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/input";
@@ -81,10 +82,10 @@ export function OfficialLoginFlow({
   const [callbackInput, setCallbackInput] = useState("");
   const [busy, setBusy] = useState<"starting" | "completing" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
+  const { status: urlCopyStatus, copy: copyAuthUrl, reset: resetUrlCopy } = useCopyFeedback();
 
   const activeSessionIdRef = useRef<string | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
+  const authUrlRef = useRef<HTMLDivElement>(null);
   const callbackInputRef = useRef<HTMLTextAreaElement>(null);
   const busyRef = useRef<"starting" | "completing" | null>(null);
 
@@ -103,7 +104,6 @@ export function OfficialLoginFlow({
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (activeSessionIdRef.current) {
         void cancelOfficialLogin(activeSessionIdRef.current).catch(() => {});
         activeSessionIdRef.current = null;
@@ -116,6 +116,7 @@ export function OfficialLoginFlow({
     activeSessionIdRef.current = null;
     setSession(null);
     setCallbackInput("");
+    resetUrlCopy();
     if (prevId) {
       await cancelOfficialLogin(prevId).catch(() => false);
     }
@@ -195,11 +196,7 @@ export function OfficialLoginFlow({
 
   async function handleCopyUrl() {
     if (!session) return;
-    if (await copyTextToClipboard(session.authUrl)) {
-      setCopiedUrl(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1600);
-    }
+    await copyAuthUrl(session.authUrl, { key: "authUrl", fallbackTarget: authUrlRef.current });
   }
 
   async function handleOpenBrowser() {
@@ -284,31 +281,12 @@ export function OfficialLoginFlow({
           }
           description={!session ? t.modals.officialLoginStep1Hint : undefined}
         >
-          {!session ? (
-            <div className="pt-0.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isBusy}
-                aria-busy={busy === "starting"}
-                onClick={() => void handleStartLogin()}
-              >
-                {busy === "starting" ? (
-                  <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                ) : (
-                  <LogIn aria-hidden="true" className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {busy === "starting"
-                    ? t.modals.officialLoginGenerating
-                    : t.modals.officialLoginGenerateLink}
-                </span>
-              </Button>
-            </div>
-          ) : (
+          {session && (
             <div className="space-y-2">
-              <div className="max-h-16 overflow-y-auto break-all select-all rounded-md border bg-surface-subtle/60 px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-muted-foreground">
+              <div
+                ref={authUrlRef}
+                className="max-h-16 overflow-y-auto break-all select-all rounded-md border bg-surface-subtle/60 px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-muted-foreground"
+              >
                 {session.authUrl}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -329,12 +307,12 @@ export function OfficialLoginFlow({
                   disabled={isBusy}
                   onClick={() => void handleCopyUrl()}
                 >
-                  {copiedUrl ? (
+                  {urlCopyStatus === "copied" ? (
                     <Check aria-hidden="true" className="h-3.5 w-3.5" />
                   ) : (
                     <Copy aria-hidden="true" className="h-3.5 w-3.5" />
                   )}
-                  <span>{copiedUrl ? t.copied : t.copy}</span>
+                  <span>{urlCopyStatus === "copied" ? t.copied : t.copy}</span>
                 </Button>
               </div>
             </div>
@@ -365,11 +343,7 @@ export function OfficialLoginFlow({
         )}
       </SettingGroup>
 
-      {error && (
-        <Notice role="alert" variant="error">
-          {error}
-        </Notice>
-      )}
+      {error && <AccountIssueAlert message={error} />}
     </div>
   );
 }

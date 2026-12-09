@@ -164,7 +164,7 @@ export function IntegrationsSection({
             className={cn(
               "font-mono text-[11px]",
               environment.agyDetected
-                ? "text-emerald-600 dark:text-emerald-400"
+                ? "text-status-success"
                 : "text-destructive"
             )}
           >

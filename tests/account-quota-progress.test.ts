@@ -10,6 +10,9 @@ import {
 import { TooltipProvider } from "../src/client/components/ui/tooltip";
 import { ProgressToastBanner } from "../src/client/components/ui/toast";
 import {
+  clearTerminalQuotaStatus,
+  isQuotaStatusActive,
+  mergeConcurrentQuotaStatuses,
   mergeProbeStatuses,
   mergeQuotaStatuses,
   summarizeProbeProgress,
@@ -156,6 +159,28 @@ describe("account quota progress in both views", () => {
     expect(t3Switch).toContain('aria-disabled="true"');
     expect(t3Switch).not.toMatch(/\sdisabled[=\s>]/);
   });
+
+  it.each([
+    ["probing", "测活中"],
+    ["queued", "测活排队"],
+  ] as const)(
+    "shows %s feedback inline while keeping the More menu trigger enabled",
+    (probeStatus, label) => {
+      for (const AccountView of [AccountCard, AccountGridCard]) {
+        const html = renderToStaticMarkup(
+          createElement(I18nProvider, {
+            children: createElement(TooltipProvider, {
+              children: createElement(AccountView, { ...props, probeStatus }),
+            }),
+          })
+        );
+        expect(html).toContain(`>${label}<`);
+        const moreButton = html.match(/<button[^>]+aria-label="[^"]*更多操作[^"]*"[^>]*>/)?.[0];
+        expect(moreButton).toBeTruthy();
+        expect(moreButton).not.toMatch(/\sdisabled[=\s>]/);
+      }
+    }
+  );
 });
 
 function makeSummaryAccount(id: string, email: string): PublicAccount {
@@ -316,6 +341,51 @@ describe("batch progress synchronization helpers", () => {
       a3: "error",
       a4: "queued",
     });
+  });
+
+  it("preserves concurrent single-account statuses and clears only terminal targeted status", () => {
+    expect(isQuotaStatusActive("queued")).toBe(true);
+    expect(isQuotaStatusActive("usage")).toBe(true);
+    expect(isQuotaStatusActive("models")).toBe(true);
+    expect(isQuotaStatusActive("done")).toBe(false);
+    expect(isQuotaStatusActive("error")).toBe(false);
+    expect(isQuotaStatusActive("incomplete")).toBe(false);
+    expect(isQuotaStatusActive(undefined)).toBe(false);
+
+    const sameJobMerged = mergeConcurrentQuotaStatuses(
+      { a1: "models", a2: "queued", single1: "usage", single2: "done" },
+      { a1: "usage", a2: "usage" },
+      true
+    );
+    expect(sameJobMerged).toEqual({
+      a1: "models",
+      a2: "usage",
+      single1: "usage",
+      single2: "done",
+    });
+
+    const newRunMerged = mergeConcurrentQuotaStatuses(
+      { single1: "done", single2: "usage" },
+      { single1: "queued" },
+      false
+    );
+    expect(newRunMerged).toEqual({
+      single1: "queued",
+      single2: "usage",
+    });
+
+    expect(
+      clearTerminalQuotaStatus(
+        { single1: "done", single2: "usage", single3: "error" },
+        "single1"
+      )
+    ).toEqual({
+      single2: "usage",
+      single3: "error",
+    });
+
+    const activeUnchanged = { single1: "usage", single2: "done" } as const;
+    expect(clearTerminalQuotaStatus(activeUnchanged, "single1")).toBe(activeUnchanged);
   });
 
   it("keeps concurrent suffix unclipped and renders live elapsed clock in ProgressToastBanner", () => {

@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { ProbeResult, PublicAccount } from "@shared/types";
-import { probeAccountManual } from "../api";
 import { interpolate, useI18n } from "../lib/i18n";
 import {
   formatHealthBadge,
@@ -11,7 +10,11 @@ import {
   type ProbeModelOption,
 } from "../lib/format";
 import { Badge } from "./ui/badge";
-import { AccountIssueDetails } from "./AccountIssueDetails";
+import {
+  AccountIssueAlert,
+  AccountIssueDetails,
+  CopyableAccountEmail,
+} from "./AccountIssueDetails";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -29,8 +32,11 @@ interface ProbeModalProps {
   account: PublicAccount;
   globalProxyUrl: string;
   commonProbeModel?: string;
+  probing?: boolean;
+  quotaBusy?: boolean;
+  probeError?: string | null;
   onClose: () => void;
-  onProbed: (updated: PublicAccount, probe: ProbeResult) => void;
+  onRunProbe: (accountId: string, model: string, prompt: string) => void;
 }
 
 interface BatchProbeModalProps {
@@ -223,8 +229,11 @@ export function ProbeModal({
   account,
   globalProxyUrl,
   commonProbeModel,
+  probing = false,
+  quotaBusy = false,
+  probeError = null,
   onClose,
-  onProbed,
+  onRunProbe,
 }: ProbeModalProps) {
   const { t } = useI18n();
 
@@ -244,49 +253,39 @@ export function ProbeModal({
     account.lastProbe?.prompt || "Reply exactly: OK"
   );
 
-  const [result, setResult] = useState<ProbeResult | null>(account.lastProbe ?? null);
-  const busyRef = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const canRun = !account.disabled && Boolean(target.effectiveModel && target.prompt.trim());
+  const canRun =
+    !account.disabled &&
+    !probing &&
+    !quotaBusy &&
+    Boolean(target.effectiveModel && target.prompt.trim());
   const proxyInfo = formatProxySummary(account, globalProxyUrl, t);
+  const result: ProbeResult | null = probing ? null : (account.lastProbe ?? null);
 
-  async function handleRunProbe(e: React.FormEvent) {
+  function handleRunProbe(e: React.FormEvent) {
     e.preventDefault();
-    if (busyRef.current || !canRun) return;
-    busyRef.current = true;
-    setError(null);
-    setResult(null);
-    setBusy(true);
-    try {
-      const { account: updatedAcc, probe } = await probeAccountManual(
-        account.id,
-        target.effectiveModel,
-        target.prompt
-      );
-      setResult(probe);
-      onProbed(updatedAcc, probe);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
+    if (!canRun) return;
+    onRunProbe(account.id, target.effectiveModel, target.prompt);
   }
 
   const resultBadge = result ? formatHealthBadge(result.status, t.health) : null;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !busyRef.current && onClose()}>
-      <DialogContent className="max-w-[620px] max-h-[min(680px,88dvh)]" busy={busy}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-[620px] max-h-[min(680px,88dvh)]">
         <form onSubmit={handleRunProbe} className="flex min-h-0 flex-col">
           <DialogHeader>
             <DialogTitle>{t.modals.probeTitle}</DialogTitle>
-            <span className="wrap-anywhere font-mono text-[11px] text-muted-foreground">{account.email}</span>
+            <CopyableAccountEmail email={account.email} />
           </DialogHeader>
 
           <DialogBody className="space-y-3.5">
+            {account.disabled && (
+              <Notice variant="warn">{t.modals.probeDisabledNotice}</Notice>
+            )}
+            {!account.disabled && quotaBusy && (
+              <Notice variant="info">{t.modals.probeQuotaBusyNotice}</Notice>
+            )}
+
             {/* Uniform Left-Label / Right-Value Request Form */}
             <div className="divide-y divide-border/60 rounded-lg border border-border bg-surface-subtle/50">
               <div className="grid grid-cols-1 items-center gap-1.5 px-3.5 py-2.5 sm:grid-cols-[100px_minmax(0,1fr)] sm:gap-3">
@@ -310,7 +309,7 @@ export function ProbeModal({
                 customModel={target.customModel}
                 prompt={target.prompt}
                 effectiveModel={target.effectiveModel}
-                busy={busy}
+                busy={probing}
                 onModelChange={target.handleModelChange}
                 onEffortChange={target.setSelectedEffort}
                 onCustomModelChange={target.setCustomModel}
@@ -318,7 +317,7 @@ export function ProbeModal({
               />
             </div>
 
-            {error && <Notice role="alert" variant="error">{error}</Notice>}
+            {probeError && !probing && <AccountIssueAlert message={probeError} />}
 
             {/* Result Card Sharing the Exact Same Label/Value Column Axis */}
             {result && resultBadge && (
@@ -377,14 +376,13 @@ export function ProbeModal({
               type="button"
               variant="outline"
               className="min-w-[84px]"
-              disabled={busy}
               onClick={onClose}
             >
               {t.close}
             </Button>
-            <Button type="submit" variant="default" className="min-w-[84px]" disabled={busy || !canRun} aria-busy={busy}>
-              {busy && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
-              {busy ? t.modals.probeSending : t.modals.probeSend}
+            <Button type="submit" variant="default" className="min-w-[84px]" disabled={!canRun} aria-busy={probing}>
+              {probing && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
+              {probing ? t.modals.probeSending : t.modals.probeSend}
             </Button>
           </DialogFooter>
         </form>
@@ -481,7 +479,7 @@ export function BatchProbeModal({
               />
             </div>
 
-            {error && <Notice role="alert" variant="error">{error}</Notice>}
+            {error && <AccountIssueAlert message={error} />}
           </DialogBody>
 
           <DialogFooter>

@@ -5,22 +5,25 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use crate::agy_runner::{apply_usage_tier, execute_usage_for_account, execute_usage_with_progress};
+use crate::agy_runner::{apply_usage_tier, execute_usage_with_progress};
 use crate::models::{
     AccountRecord, AppSettings, BatchRefreshItemResult, BatchRefreshProgressEvent,
     BatchRefreshResult, BatchRefreshState, HubEvent, PublicAccount, QuotaAccountProgressStatus,
     QuotaCompletedPayload, QuotaFailedPayload, QuotaJobScope, QuotaJobSnapshot,
-    QuotaRefreshPhase, StartQuotaRefreshResult, QUOTA_CONCURRENCY_RANGE,
+    QuotaProgressPayload, QuotaRefreshPhase, StartQuotaRefreshResult, QUOTA_CONCURRENCY_RANGE,
 };
-use crate::store::{save_pool, to_account_quota_update, to_public_account};
+use crate::store::{
+    compute_token_keepalive_status, save_pool, to_account_quota_update, to_public_account,
+};
 use crate::t3_sync::{
     compute_live_status_for_account, inspect_t3_instances, read_active_agy_cli_email,
-    refresh_linked_t3_cache_after_quota,
+    reconcile_pool_oauth_with_targets, refresh_linked_t3_cache_after_quota,
+    sync_single_account_tokens_with_targets,
 };
 
 use super::job_runner::{
     clamp_worker_concurrency, compute_elapsed_ms, now_unix_ms, spawn_staggered_workers,
-    ActiveAccountGuard,
+    SandboxLeaseGuard, SandboxOpKind, SingleStatusGuard,
 };
 use super::AppService;
 
@@ -30,7 +33,7 @@ struct ReadyQuotaJob {
     dir: PathBuf,
     settings: AppSettings,
     targets: Vec<String>,
-    work_items: Vec<AccountRecord>,
+    work_items: Vec<(AccountRecord, SandboxLeaseGuard)>,
     missing_ids: Vec<String>,
     snapshot: QuotaJobSnapshot,
 }
@@ -50,7 +53,7 @@ impl AppService {
         if !Self::is_synthetic_email(&worker_acc.email) && Self::is_synthetic_email(&stored.email) {
             stored.email = worker_acc.email.clone();
         }
-        stored.oauth = worker_acc.oauth.clone();
+        Self::merge_worker_oauth(stored, worker_acc);
         if !worker_acc.available_models.is_empty() {
             stored.available_models = worker_acc.available_models.clone();
         }
@@ -64,29 +67,79 @@ impl AppService {
         stored.updated_at = worker_acc.updated_at.clone();
     }
 
+    fn emit_single_quota_event(&self, account_id: &str, state: BatchRefreshState) {
+        self.emit_hub_event(HubEvent::QuotaProgress(QuotaProgressPayload {
+            job_id: 0,
+            scope: QuotaJobScope::Single,
+            elapsed_ms: None,
+            progress: BatchRefreshProgressEvent {
+                current: 1,
+                total: 1,
+                account_id: account_id.to_string(),
+                state,
+            },
+        }));
+    }
+
     pub async fn refresh_single_quota(&self, id: &str) -> Result<PublicAccount, String> {
-        let _active_guard = ActiveAccountGuard::acquire(
-            &self.active_quota_accounts,
+        let lease = SandboxLeaseGuard::acquire(
+            &self.active_sandbox_ops,
+            &self.next_job_id,
             id,
-            "查额状态锁异常",
-            "该账号正在查额中，请稍候",
+            SandboxOpKind::Quota,
         )?;
 
         let (dir, settings, mut acc) = {
             let _guard = self.op_lock.lock().await;
-            let (dir, settings, pool) = self.load_state().await?;
-            let acc = pool
+            let (dir, settings, mut pool) = self.load_state().await?;
+            let t3_dir = PathBuf::from(&settings.t3_dir);
+            let (t3_instances, _, _) =
+                inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+            let idx = pool
                 .accounts
                 .iter()
-                .find(|a| a.id == id)
-                .cloned()
+                .position(|a| a.id == id)
                 .ok_or_else(|| format!("未找到账号 {id}"))?;
-            (dir, settings, acc)
+            if sync_single_account_tokens_with_targets(
+                &dir,
+                &settings,
+                &mut pool.accounts[idx],
+                &t3_instances,
+                self.cli_home.as_deref(),
+            ) {
+                save_pool(&dir, &pool)?;
+            }
+            (dir, settings, pool.accounts[idx].clone())
         };
 
-        let res = execute_usage_for_account(&dir, &settings, &mut acc).await;
+        let status_guard = SingleStatusGuard::enter(
+            &self.single_quota_statuses,
+            lease.lease_id(),
+            id,
+            QuotaAccountProgressStatus::Usage,
+        );
+        self.emit_single_quota_event(
+            id,
+            BatchRefreshState::Running {
+                phase: QuotaRefreshPhase::Usage,
+            },
+        );
 
-        let (updated_acc, settings, t3_instances, agy_cli_active_email) = {
+        let models_status = status_guard.handle();
+        let models_svc = self.clone();
+        let models_id = id.to_string();
+        let res = execute_usage_with_progress(&dir, &settings, &mut acc, move || {
+            models_status.update(QuotaAccountProgressStatus::Models);
+            models_svc.emit_single_quota_event(
+                &models_id,
+                BatchRefreshState::Running {
+                    phase: QuotaRefreshPhase::Models,
+                },
+            );
+        })
+        .await;
+
+        let (updated_acc, account_update, settings, t3_instances, agy_cli_active_email) = {
             let _guard = self.op_lock.lock().await;
             let (cur_dir, cur_settings, mut cur_pool) = self.load_state().await?;
             let idx = cur_pool
@@ -95,18 +148,47 @@ impl AppService {
                 .position(|a| a.id == id)
                 .ok_or_else(|| format!("未找到账号 {id}"))?;
             Self::merge_account_usage_outcome(&mut cur_pool.accounts[idx], &acc, res.is_ok());
-            save_pool(&cur_dir, &cur_pool)?;
             let t3_dir = PathBuf::from(&cur_settings.t3_dir);
-            if res.is_ok() {
-                refresh_linked_t3_cache_after_quota(&t3_dir, &cur_pool.accounts[idx]);
-            }
-            let updated_acc = cur_pool.accounts[idx].clone();
             let (t3_instances, _, _) = inspect_t3_instances(&t3_dir, &cur_pool.accounts)
                 .unwrap_or_else(|_| (Vec::new(), 0, 0));
+            if res.is_ok() {
+                sync_single_account_tokens_with_targets(
+                    &cur_dir,
+                    &cur_settings,
+                    &mut cur_pool.accounts[idx],
+                    &t3_instances,
+                    self.cli_home.as_deref(),
+                );
+                refresh_linked_t3_cache_after_quota(&t3_dir, &cur_pool.accounts[idx]);
+            }
+            save_pool(&cur_dir, &cur_pool)?;
+            let updated_acc = cur_pool.accounts[idx].clone();
+            let account_update = to_account_quota_update(&updated_acc);
             let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
-            (updated_acc, cur_settings, t3_instances, agy_cli_active_email)
+            (
+                updated_acc,
+                account_update,
+                cur_settings,
+                t3_instances,
+                agy_cli_active_email,
+            )
         };
 
+        drop(status_guard);
+        drop(lease);
+
+        self.emit_single_quota_event(
+            id,
+            if res.is_ok() {
+                BatchRefreshState::Done {
+                    account: account_update,
+                }
+            } else {
+                BatchRefreshState::Error {
+                    account: Some(account_update),
+                }
+            },
+        );
         self.emit_state_changed("quota_updated");
 
         res?;
@@ -204,6 +286,16 @@ impl AppService {
         let (dir, settings, targets, work_items, missing_ids) = {
             let _op_guard = self.op_lock.lock().await;
             let (dir, settings, mut pool) = self.load_state().await?;
+            let t3_dir = PathBuf::from(&settings.t3_dir);
+            let (t3_instances, _, _) =
+                inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+            let mut pool_dirty = reconcile_pool_oauth_with_targets(
+                &dir,
+                &settings,
+                &mut pool.accounts,
+                &t3_instances,
+                self.cli_home.as_deref(),
+            );
 
             let targets: Vec<String> = match scope {
                 QuotaJobScope::Enter => {
@@ -214,6 +306,9 @@ impl AppService {
                     if !settings.auto_refresh_on_enter
                         || pool.last_auto_quota_refresh_at.is_some_and(is_recent)
                     {
+                        if pool_dirty {
+                            save_pool(&dir, &pool)?;
+                        }
                         return Ok(PreparedQuotaJob::NothingToDo);
                     }
 
@@ -233,14 +328,25 @@ impl AppService {
                         .map(|account| account.id.clone())
                         .collect();
                     if stale_ids.is_empty() {
+                        if pool_dirty {
+                            save_pool(&dir, &pool)?;
+                        }
                         return Ok(PreparedQuotaJob::NothingToDo);
                     }
 
                     // Persist the start before launching agy so failed or interrupted batches also
                     // honor the interval across browser reloads and application restarts.
                     pool.last_auto_quota_refresh_at = Some(now);
-                    save_pool(&dir, &pool)?;
+                    pool_dirty = true;
                     stale_ids
+                }
+                QuotaJobScope::KeepAlive if account_ids.is_empty() => {
+                    let now = Utc::now();
+                    pool.accounts
+                        .iter()
+                        .filter(|account| compute_token_keepalive_status(account, now).2)
+                        .map(|account| account.id.clone())
+                        .collect()
                 }
                 QuotaJobScope::All if account_ids.is_empty() => pool
                     .accounts
@@ -248,7 +354,7 @@ impl AppService {
                     .filter(|a| !a.disabled)
                     .map(|a| a.id.clone())
                     .collect(),
-                QuotaJobScope::All | QuotaJobScope::Selected => {
+                QuotaJobScope::All | QuotaJobScope::Selected | QuotaJobScope::KeepAlive => {
                     let mut seen = HashSet::new();
                     account_ids
                         .into_iter()
@@ -269,20 +375,37 @@ impl AppService {
                 }
             };
 
+            if pool_dirty {
+                save_pool(&dir, &pool)?;
+            }
+
             if targets.is_empty() {
                 return Ok(PreparedQuotaJob::NothingToDo);
             }
 
             let mut work_items = Vec::new();
             let mut missing_ids = Vec::new();
-            for target_id in &targets {
-                if let Some(acc) = pool.accounts.iter().find(|a| a.id == *target_id) {
-                    work_items.push(acc.clone());
+            let mut effective_targets = Vec::new();
+            for target_id in targets {
+                if let Some(acc) = pool.accounts.iter().find(|a| a.id == target_id) {
+                    if let Ok(lease) = SandboxLeaseGuard::acquire(
+                        &self.active_sandbox_ops,
+                        &self.next_job_id,
+                        &target_id,
+                        SandboxOpKind::Quota,
+                    ) {
+                        effective_targets.push(target_id);
+                        work_items.push((acc.clone(), lease));
+                    }
                 } else {
-                    missing_ids.push(target_id.clone());
+                    effective_targets.push(target_id.clone());
+                    missing_ids.push(target_id);
                 }
             }
-            (dir, settings, targets, work_items, missing_ids)
+            if effective_targets.is_empty() {
+                return Ok(PreparedQuotaJob::NothingToDo);
+            }
+            (dir, settings, effective_targets, work_items, missing_ids)
         };
 
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -304,10 +427,6 @@ impl AppService {
             elapsed_ms: 0,
             statuses,
         };
-        if let Ok(mut active) = self.active_quota_accounts.lock() {
-            active.clear();
-            active.extend(targets.iter().cloned());
-        }
         if let Ok(mut guard) = self.quota_job.lock() {
             *guard = snapshot.clone();
         }
@@ -342,9 +461,6 @@ impl AppService {
             fn drop(&mut self) {
                 if !self.active {
                     return;
-                }
-                if let Ok(mut set) = self.service.active_quota_accounts.lock() {
-                    set.clear();
                 }
                 let should_emit = if let Ok(mut guard) = self.service.quota_job.lock() {
                     if guard.job_id == self.job_id && guard.running {
@@ -450,22 +566,36 @@ impl AppService {
                     acc: Box<AccountRecord>,
                     duration_ms: u64,
                     result: Result<crate::models::QuotaSnapshot, String>,
+                    lease: SandboxLeaseGuard,
                 },
             }
 
-            let concurrency = clamp_worker_concurrency(
+            let base_concurrency = clamp_worker_concurrency(
                 settings.quota_concurrency,
                 QUOTA_CONCURRENCY_RANGE,
                 work_items.len(),
             );
-            let stagger = Duration::from_millis(settings.stagger_delay_ms);
+            let is_background_scope =
+                matches!(scope, QuotaJobScope::Enter | QuotaJobScope::KeepAlive);
+            // Avoid launching burst storms against a shared proxy on app launch/keep-alive,
+            // while honoring stagger_delay_ms == 0 in fast unit tests.
+            let concurrency = if is_background_scope && work_items.len() > 3 && settings.stagger_delay_ms > 0 {
+                base_concurrency.min(2)
+            } else {
+                base_concurrency
+            };
+            let stagger = if is_background_scope && work_items.len() > 3 && settings.stagger_delay_ms > 0 {
+                Duration::from_millis(settings.stagger_delay_ms.max(1200))
+            } else {
+                Duration::from_millis(settings.stagger_delay_ms)
+            };
             let worker_dir = dir.clone();
             let worker_settings = settings.clone();
             let (mut rx, workers) = spawn_staggered_workers(
                 work_items,
                 concurrency,
                 stagger,
-                move |mut acc, tx_ref| {
+                move |(mut acc, lease), tx_ref| {
                     let worker_dir = worker_dir.clone();
                     let worker_settings = worker_settings.clone();
                     async move {
@@ -493,6 +623,7 @@ impl AppService {
                             acc: Box::new(acc),
                             duration_ms,
                             result,
+                            lease,
                         });
                     }
                 },
@@ -548,6 +679,7 @@ impl AppService {
                         acc,
                         duration_ms,
                         result,
+                        lease,
                     } => {
                         let outcome = {
                             let _op_guard = self.op_lock.lock().await;
@@ -561,15 +693,26 @@ impl AppService {
                                             &acc,
                                             result.is_ok(),
                                         );
+                                        if result.is_ok() {
+                                            let t3_dir = Path::new(&cur_settings.t3_dir);
+                                            let (t3_instances, _, _) =
+                                                inspect_t3_instances(t3_dir, &cur_pool.accounts)
+                                                    .unwrap_or_else(|_| (Vec::new(), 0, 0));
+                                            sync_single_account_tokens_with_targets(
+                                                &cur_dir,
+                                                &cur_settings,
+                                                &mut cur_pool.accounts[idx],
+                                                &t3_instances,
+                                                self.cli_home.as_deref(),
+                                            );
+                                            refresh_linked_t3_cache_after_quota(
+                                                t3_dir,
+                                                &cur_pool.accounts[idx],
+                                            );
+                                        }
                                         if let Err(err) = save_pool(&cur_dir, &cur_pool) {
                                             Err(err)
                                         } else {
-                                            if result.is_ok() {
-                                                refresh_linked_t3_cache_after_quota(
-                                                    Path::new(&cur_settings.t3_dir),
-                                                    &cur_pool.accounts[idx],
-                                                );
-                                            }
                                             let stored = &cur_pool.accounts[idx];
                                             Ok(Some((
                                                 stored.email.clone(),
@@ -583,6 +726,7 @@ impl AppService {
                                 Err(err) => Err(err),
                             }
                         };
+                        drop(lease);
 
                         let (stored_email, account_update) = match outcome {
                             Ok(Some((email, update))) => (email, Some(update)),
@@ -670,11 +814,11 @@ impl AppService {
             }
 
             if let Some(err) = save_error {
-                for handle in workers {
+                for handle in &workers {
                     handle.abort();
                 }
-                if let Ok(mut set) = self.active_quota_accounts.lock() {
-                    set.clear();
+                for handle in workers {
+                    let _ = handle.await;
                 }
                 if let Ok(mut guard) = self.quota_job.lock() {
                     if guard.job_id == job_id {
@@ -700,9 +844,6 @@ impl AppService {
             }
         }
 
-        if let Ok(mut set) = self.active_quota_accounts.lock() {
-            set.clear();
-        }
         let elapsed_ms = if let Ok(mut guard) = self.quota_job.lock() {
             if guard.job_id == job_id {
                 let finished_at = now_unix_ms();

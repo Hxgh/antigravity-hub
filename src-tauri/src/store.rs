@@ -8,13 +8,13 @@ use sha2::{Digest, Sha256};
 use crate::adapters::NormalizedImportAccount;
 use crate::fs_safe::{ensure_dir_0700, write_json_atomic_0600};
 use crate::models::{
-    default_account_name, mask_secret_preview, random_accent_color,
-    AccountCapabilities, AccountHealthStatus, AccountProxyConfig, AccountQuotaUpdate, AccountRecord, AccountTier,
-    AppSettings, AppliedTarget, DedupeStrategy, GlobalProxySettings, PublicAccount,
-    PublicAppSettings, T3ApplySettings, T3LiveSyncStatus, WebServerConfig, ACCENT_PALETTE,
-    AUTO_REFRESH_INTERVAL_MINUTES_RANGE, DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
+    default_account_name, emails_match, mask_secret_preview, random_accent_color,
+    AccountCapabilities, AccountHealthStatus, AccountProxyConfig, AccountQuotaUpdate,
+    AccountRecord, AccountTier, AppSettings, AppliedTarget, DedupeStrategy, GlobalProxySettings,
+    PublicAccount, PublicAppSettings, T3ApplySettings, T3LiveSyncStatus, WebServerConfig,
+    ACCENT_PALETTE, AUTO_REFRESH_INTERVAL_MINUTES_RANGE, DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
     DEFAULT_PROBE_CONCURRENCY, DEFAULT_QUOTA_CONCURRENCY, DEFAULT_STAGGER_DELAY_MS,
-    PROBE_CONCURRENCY_RANGE, QUOTA_CONCURRENCY_RANGE,
+    DEFAULT_TOKEN_KEEP_ALIVE_DAYS, PROBE_CONCURRENCY_RANGE, QUOTA_CONCURRENCY_RANGE,
 };
 use crate::proxy::resolve_account_proxy;
 use crate::web_server::normalize_web_server_config_lossy;
@@ -128,6 +128,8 @@ pub fn default_app_settings(data_dir: &Path) -> AppSettings {
         auto_refresh_on_enter: true,
         auto_refresh_interval_minutes: DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
         close_to_tray: true,
+        toggle_shortcut: Some(crate::models::DEFAULT_TOGGLE_SHORTCUT.to_string()),
+        auto_resolve_shortcut_conflict: true,
         t3_apply: T3ApplySettings::default(),
         global_proxy,
         saved_proxies,
@@ -291,7 +293,7 @@ pub fn find_matching_account_index(
     if !is_synthetic_email(&incoming_email) {
         if let Some(pos) = accounts
             .iter()
-            .position(|a| a.email.trim().eq_ignore_ascii_case(&incoming_email))
+            .position(|a| emails_match(&a.email, &incoming_email))
         {
             return Some(pos);
         }
@@ -339,7 +341,7 @@ pub(crate) fn upsert_imported_accounts_with_match(
                     .accounts
                     .iter()
                     .enumerate()
-                    .any(|(i, a)| i != idx && a.email.trim().eq_ignore_ascii_case(&incoming_email_norm));
+                    .any(|(i, a)| i != idx && emails_match(&a.email, &incoming_email_norm));
 
             let old_synthetic_local = if is_synthetic_email(&pool.accounts[idx].email) {
                 pool.accounts[idx]
@@ -522,12 +524,78 @@ pub(crate) fn upsert_imported_accounts_with_match(
 
 use crate::models::AccountProxyMode;
 
+fn parse_rfc3339_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+pub fn compute_token_keepalive_status(
+    acc: &AccountRecord,
+    now: DateTime<Utc>,
+) -> (Option<String>, Option<u64>, bool) {
+    let expiry_issued = parse_rfc3339_utc(acc.oauth.expiry.as_deref()).map(|exp| {
+        let ttl = acc.oauth.expires_in.unwrap_or(3600).min(86_400) as i64;
+        let issued = exp - chrono::Duration::seconds(ttl);
+        if issued > now {
+            now
+        } else {
+            issued
+        }
+    });
+    let quota_ok = acc
+        .quota
+        .as_ref()
+        .filter(|q| q.last_error.is_none())
+        .and_then(|q| parse_rfc3339_utc(Some(&q.checked_at)));
+    let probe_ok = acc
+        .last_probe
+        .as_ref()
+        .filter(|p| p.status == AccountHealthStatus::Healthy)
+        .and_then(|p| parse_rfc3339_utc(Some(&p.checked_at)));
+    let refreshed_at = parse_rfc3339_utc(acc.oauth.refreshed_at.as_deref());
+
+    let last_active = [refreshed_at, quota_ok, probe_ok, expiry_issued]
+        .into_iter()
+        .flatten()
+        .max()
+        .or_else(|| parse_rfc3339_utc(Some(&acc.created_at)));
+
+    let Some(last_active) = last_active else {
+        return (None, None, false);
+    };
+
+    let idle_days = if last_active >= now {
+        0
+    } else {
+        (now - last_active).num_days().max(0) as u64
+    };
+    let needs_keep_alive = !acc.disabled
+        && !acc.oauth.refresh_token.trim().is_empty()
+        && !matches!(
+            acc.health_status,
+            AccountHealthStatus::TosViolation
+                | AccountHealthStatus::AuthExpired
+                | AccountHealthStatus::ValidationRequired
+        )
+        && idle_days >= DEFAULT_TOKEN_KEEP_ALIVE_DAYS;
+
+    (
+        Some(last_active.to_rfc3339()),
+        Some(idle_days),
+        needs_keep_alive,
+    )
+}
+
 pub fn to_account_quota_update(acc: &AccountRecord) -> AccountQuotaUpdate {
     let health_status = if acc.health_status == AccountHealthStatus::Disabled {
         AccountHealthStatus::Unchecked
     } else {
         acc.health_status
     };
+    let (last_token_refresh_at, token_idle_days, needs_token_keep_alive) =
+        compute_token_keepalive_status(acc, Utc::now());
     AccountQuotaUpdate {
         email: acc.email.clone(),
         tier: acc.tier,
@@ -541,6 +609,9 @@ pub fn to_account_quota_update(acc: &AccountRecord) -> AccountQuotaUpdate {
         has_access_token: acc.oauth.access_token.as_ref().is_some_and(|s| !s.trim().is_empty()),
         token_preview: mask_secret_preview(&acc.oauth.refresh_token),
         token_expiry: acc.oauth.expiry.clone(),
+        last_token_refresh_at,
+        token_idle_days,
+        needs_token_keep_alive,
         quota: acc.quota.clone(),
         available_models: acc.available_models.clone(),
         updated_at: acc.updated_at.clone(),
@@ -579,7 +650,7 @@ pub fn to_public_account(
                 .or_else(|| live_status.instance_id.clone()),
         });
     }
-    if agy_cli_active_email.is_some_and(|e| e.eq_ignore_ascii_case(&acc.email)) {
+    if agy_cli_active_email.is_some_and(|e| emails_match(e, &acc.email)) {
         applied_targets.push(AppliedTarget {
             kind: "agy_cli".to_string(),
             label: "agy CLI".to_string(),
@@ -628,6 +699,9 @@ pub fn to_public_account(
         token_preview: quota_update.token_preview,
         project_id: acc.oauth.project_id.clone(),
         token_expiry: quota_update.token_expiry,
+        last_token_refresh_at: quota_update.last_token_refresh_at,
+        token_idle_days: quota_update.token_idle_days,
+        needs_token_keep_alive: quota_update.needs_token_keep_alive,
         quota: quota_update.quota,
         available_models: quota_update.available_models,
         last_probe: acc.last_probe.clone(),
@@ -653,6 +727,8 @@ pub fn to_public_settings(settings: &AppSettings) -> PublicAppSettings {
         auto_refresh_on_enter: settings.auto_refresh_on_enter,
         auto_refresh_interval_minutes: settings.auto_refresh_interval_minutes,
         close_to_tray: settings.close_to_tray,
+        toggle_shortcut: settings.toggle_shortcut.clone(),
+        auto_resolve_shortcut_conflict: settings.auto_resolve_shortcut_conflict,
         t3_apply: settings.t3_apply.clone(),
         global_proxy: settings.global_proxy.clone(),
         saved_proxies: settings.saved_proxies.clone(),

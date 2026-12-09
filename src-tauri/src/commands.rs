@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 
-use tauri::{ipc::Channel, State};
+use tauri::{ipc::Channel, AppHandle, State};
 
 use crate::adapters::MAX_IMPORT_BYTES;
 use crate::http_bridge::{start_embedded_web_server, stop_embedded_web_server};
@@ -10,8 +10,9 @@ use crate::models::{
     BatchRefreshFrame, CreatedWebDeviceResult, DedupeStrategy, ExportFormat, ExportResult,
     ImportApplyResult, ImportPreviewResult, OfficialLoginCompleteResult,
     OfficialLoginStartResult, ProbeJobSnapshot, ProbeResult, PublicAccount, PublicAppSettings,
-    QuotaJobScope, QuotaJobSnapshot, RtResolveResult, SourceFormat, StartProbeBatchResult,
-    StartQuotaRefreshResult, T3SyncResponse, T3ToggleResponse, WebServerConfig, WebServerStatus,
+    QuotaJobScope, QuotaJobSnapshot, RtResolveResult, ShortcutCheckResult, SourceFormat,
+    StartProbeBatchResult, StartQuotaRefreshResult, T3SyncResponse, T3ToggleResponse,
+    ToggleShortcutStatus, WebServerConfig, WebServerStatus,
 };
 use crate::services::{
     AddManualAccountInput, AppService, BatchAccountActionResult, CancelOfficialLoginInput,
@@ -32,10 +33,53 @@ pub async fn get_dashboard(state: State<'_, AppService>) -> Result<DashboardSnap
 
 #[tauri::command]
 pub async fn update_settings(
+    app: AppHandle,
     state: State<'_, AppService>,
     input: UpdateSettingsInput,
 ) -> Result<PublicAppSettings, String> {
-    state.update_settings(input).await
+    let mut public = state.update_settings(input).await?;
+    let (_, raw_settings, _) = state.load_state().await?;
+    let status =
+        crate::shortcuts::apply_toggle_shortcut_from_settings(&app, &state, &raw_settings)
+            .await?;
+    if status.resolved_from_shortcut.is_some() {
+        let (_, latest_settings, _) = state.load_state().await?;
+        public = crate::store::to_public_settings(&latest_settings);
+    }
+    Ok(public)
+}
+
+#[tauri::command]
+pub async fn get_toggle_shortcut_status(
+    app: AppHandle,
+) -> Result<ToggleShortcutStatus, String> {
+    use tauri::Manager;
+    Ok(app.state::<crate::shortcuts::ShortcutRuntimeState>().snapshot())
+}
+
+#[tauri::command]
+pub async fn check_toggle_shortcut(
+    app: AppHandle,
+    shortcut: String,
+) -> Result<ShortcutCheckResult, String> {
+    Ok(crate::shortcuts::check_toggle_shortcut(&app, &shortcut).await)
+}
+
+#[tauri::command]
+pub async fn resolve_toggle_shortcut(
+    app: AppHandle,
+    preferred: Option<String>,
+) -> Result<ShortcutCheckResult, String> {
+    Ok(crate::shortcuts::resolve_toggle_shortcut_candidate(&app, preferred).await)
+}
+
+#[tauri::command]
+pub async fn set_toggle_shortcut_paused(
+    app: AppHandle,
+    state: State<'_, AppService>,
+    paused: bool,
+) -> Result<ToggleShortcutStatus, String> {
+    crate::shortcuts::set_toggle_shortcut_paused(&app, &state, paused).await
 }
 
 #[tauri::command]

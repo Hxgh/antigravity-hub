@@ -9,7 +9,7 @@ use crate::fs_safe::{
     create_timestamped_backup_0600, ensure_dir_0700, ensure_dir_0755, write_json_atomic_0600,
 };
 use crate::models::{
-    AccountRecord, AppSettings, T3Binding, T3InstanceSummary, T3LiveSyncStatus,
+    emails_match, AccountRecord, AppSettings, T3Binding, T3InstanceSummary, T3LiveSyncStatus,
 };
 use crate::proxy::{build_t3_environment_entries, resolve_account_proxy};
 use crate::sandbox::provision_sandbox;
@@ -89,7 +89,7 @@ pub fn inspect_t3_instances(
                     .is_some_and(|b| b.instance_id == *instance_id)
                     || sandbox_email
                         .as_ref()
-                        .is_some_and(|em| acc.email.eq_ignore_ascii_case(em))
+                        .is_some_and(|em| emails_match(&acc.email, em))
             })
             .map(|a| a.id.clone());
 
@@ -264,7 +264,7 @@ fn t3_sandbox_has_current_credentials(
         }
         let known_email = !account.email.trim().is_empty() && !account.email.ends_with("@unknown.local");
         let saved_email = saved["id_token_email"].as_str().or_else(|| saved["email"].as_str());
-        if known_email && !saved_email.is_some_and(|email| account.email.eq_ignore_ascii_case(email)) {
+        if known_email && !saved_email.is_some_and(|email| emails_match(&account.email, email)) {
             return false;
         }
         let auth_method = material.auth_method.as_deref().unwrap_or("consumer");
@@ -565,7 +565,7 @@ fn sandbox_matches_account(sandbox_dir: &Path, account: &AccountRecord) -> bool 
             if let Some(email) = token["id_token_email"].as_str().or_else(|| token["email"].as_str())
                 .map(str::trim).filter(|email| !email.is_empty())
             {
-                if !account.email.trim().eq_ignore_ascii_case(email) {
+                if !emails_match(&account.email, email) {
                     return false;
                 }
                 email_matches = true;

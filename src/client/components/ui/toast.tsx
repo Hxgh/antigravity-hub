@@ -124,7 +124,7 @@ export function ToastViewport({
             className={cn(
               "ah-toast-in pointer-events-auto flex w-full items-start gap-2 rounded-lg border bg-popover px-3 py-2 text-xs shadow-lg",
               isError
-                ? "border-rose-500/35 text-rose-700 dark:text-rose-300"
+                ? "border-status-danger/40 text-popover-foreground"
                 : "border-border text-popover-foreground"
             )}
           >

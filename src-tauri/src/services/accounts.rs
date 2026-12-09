@@ -9,10 +9,10 @@ use crate::agy_runner::{
     apply_usage_tier, execute_usage_for_account, infer_tier_from_quota_and_models,
 };
 use crate::models::{
-    default_account_name, random_accent_color, AccountHealthStatus, AccountProxyConfig,
-    AccountProxyMode, AccountRecord, AccountTier, AppSettings, DedupeStrategy, ExportFormat,
-    ExportResult, ImportApplyResult, ImportPreviewItem, ImportPreviewResult, OAuthMaterial,
-    PublicAccount, RtResolveResult, SourceFormat,
+    default_account_name, emails_match, random_accent_color, AccountHealthStatus,
+    AccountProxyConfig, AccountProxyMode, AccountRecord, AccountTier, AppSettings, DedupeStrategy,
+    ExportFormat, ExportResult, ImportApplyResult, ImportPreviewItem, ImportPreviewResult,
+    OAuthMaterial, PublicAccount, RtResolveResult, SourceFormat,
 };
 use crate::proxy::normalize_proxy_url;
 use crate::sandbox::{manager_sandbox_dir, provision_sandbox};
@@ -185,7 +185,7 @@ impl AppService {
                     );
                 }
                 if let Some(ref cli_email) = agy_cli_active_email {
-                    if cli_email.eq_ignore_ascii_case(&acc.email) {
+                    if emails_match(cli_email, &acc.email) {
                         let _ = set_account_as_agy_cli_default(acc, self.cli_home.as_deref());
                     }
                 }
@@ -361,7 +361,7 @@ impl AppService {
                 let existing_match = pool.accounts.iter().find(|existing| {
                     real_email
                         .as_ref()
-                        .is_some_and(|em| existing.email.eq_ignore_ascii_case(em))
+                        .is_some_and(|em| emails_match(&existing.email, em))
                         || existing.oauth.refresh_token.trim() == rt_trimmed
                 });
                 let already_exists = existing_match.is_some();
@@ -469,7 +469,7 @@ impl AppService {
             .accounts
             .iter()
             .position(|a| {
-                a.email.eq_ignore_ascii_case(&email)
+                emails_match(&a.email, &email)
                     || (!refresh_token.is_empty() && a.oauth.refresh_token == refresh_token)
             })
             .ok_or_else(|| "创建账号失败".to_string())?;
@@ -676,7 +676,7 @@ impl AppService {
 
         if input.on_duplicate == Some(DedupeStrategy::Skip) {
             if let Some(existing) = pool.accounts.iter().find(|a| {
-                (!Self::is_synthetic_email(&email) && a.email.eq_ignore_ascii_case(&email))
+                (!Self::is_synthetic_email(&email) && emails_match(&a.email, &email))
                     || a.oauth.refresh_token.trim() == refresh_token
             }) {
                 return Err(format!(
@@ -726,7 +726,7 @@ impl AppService {
             }
         }
         if let Some(active_cli) = read_active_agy_cli_email(self.cli_home.as_deref()) {
-            if active_cli.eq_ignore_ascii_case(&account.email) {
+            if emails_match(&active_cli, &account.email) {
                 if let Some(stored) = pool.accounts.iter().find(|a| a.id == account.id) {
                     let _ = set_account_as_agy_cli_default(stored, self.cli_home.as_deref());
                 }
@@ -790,7 +790,7 @@ impl AppService {
                         .accounts
                         .iter()
                         .enumerate()
-                        .any(|(i, other)| i != idx && other.email.trim().eq_ignore_ascii_case(&normalized));
+                        .any(|(i, other)| i != idx && emails_match(&other.email, &normalized));
                     if duplicate_other {
                         return Err(format!("号池中已存在邮箱为 {normalized} 的账号"));
                     }

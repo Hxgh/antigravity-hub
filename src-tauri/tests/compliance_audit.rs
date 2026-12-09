@@ -17,11 +17,12 @@ use t3_antigravity_manager_lib::fs_safe::{
     create_timestamped_backup_0600, ensure_dir_0700, write_json_atomic_0600,
 };
 use t3_antigravity_manager_lib::models::{
-    AccountProxyConfig, AccountProxyMode, GlobalProxySettings, WebServerConfig,
+    canonical_email_key, emails_match, AccountProxyConfig, AccountProxyMode, GlobalProxySettings,
+    WebServerConfig,
 };
 #[cfg(unix)]
 use t3_antigravity_manager_lib::models::{
-    AccountModelInfo, AccountRecord, AccountTier, AppSettings,
+    AccountHealthStatus, AccountModelInfo, AccountRecord, AccountTier, AppSettings,
 };
 use t3_antigravity_manager_lib::proxy::{
     mask_proxy_url, normalize_proxy_url, resolve_account_proxy, ResolvedProxy,
@@ -162,6 +163,8 @@ esac
         auto_refresh_on_enter: false,
         auto_refresh_interval_minutes: 15,
         close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
         t3_apply: Default::default(),
         global_proxy: GlobalProxySettings {
             proxy_url: String::new(),
@@ -467,4 +470,205 @@ exit 1
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
     assert!(!sandboxes_after.iter().any(|n| n.starts_with("__login")));
+
+    // 5. Relogin hitting VALIDATION_REQUIRED returns full error detail while preserving fresh OAuth and status.
+    fs::write(
+        &mock_agy,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--login" ]; then
+  printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?response_type=code&state=fixture\n\nThen paste the authorization code:\n'
+  IFS= read -r code || exit 1
+  mkdir -p "$ANTIGRAVITY_APP_DATA_DIR"
+  printf '{{"token":{{"refresh_token":"1//0example-relogin-verified-rt","access_token":"ya29.example-relogin","token_type":"Bearer","expiry":"2026-12-31T00:00:00Z"}},"id_token_email":"fresh@example.com"}}' \
+    > "$ANTIGRAVITY_APP_DATA_DIR/antigravity-oauth-token"
+  exit 0
+fi
+if [ "$1" = "usage" ]; then
+  printf 'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue: https://accounts.google.com/v3/signin/continue?continue=https%%3A%%2F%%2Fexample.test%%2Fcb&dsh=%s\n' "{tail}" >&2
+  exit 1
+fi
+exit 1
+"#,
+            tail = "fixture-segment-".repeat(12),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let relogin_val_start = service
+        .start_official_login(StartOfficialLoginInput {
+            account_id: Some(done.account.id.clone()),
+            proxy: None,
+        })
+        .await
+        .unwrap();
+    let relogin_val_err = service
+        .complete_official_login(CompleteOfficialLoginInput {
+            session_id: relogin_val_start.session_id,
+            callback_input: "4/0example-verify".to_string(),
+            alias: None,
+            accent_color: None,
+            notes: None,
+            locked: None,
+            sync_to_t3: None,
+        })
+        .await
+        .expect_err("validation_required must surface full verification error");
+    assert!(relogin_val_err.contains("https://accounts.google.com/v3/signin/continue?"));
+    assert!(relogin_val_err.contains(&"fixture-segment-".repeat(12)));
+
+    let stored_after_val = load_pool(&data_dir).unwrap();
+    assert_eq!(
+        stored_after_val.accounts[0].oauth.refresh_token,
+        "1//0example-relogin-verified-rt"
+    );
+    assert_eq!(
+        stored_after_val.accounts[0].health_status,
+        AccountHealthStatus::ValidationRequired
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gmail_dot_and_domain_aliases_match_across_relogin_dedupe_and_cli_sync() {
+    let gmail = ["gmail", "com"].join(".");
+    let googlemail = ["googlemail", "com"].join(".");
+    let dotted = format!("alpha.beta@{gmail}");
+    let dotless = format!("alphabeta@{gmail}");
+    let dotless_googlemail = format!("Alpha.Beta@{googlemail}");
+
+    assert_eq!(canonical_email_key(&dotted), dotless);
+    assert_eq!(canonical_email_key(&dotless_googlemail), dotless);
+    assert!(emails_match(&dotted, &dotless));
+    assert!(emails_match(&dotted, &dotless_googlemail));
+    assert!(!emails_match("alpha.beta@example.com", "alphabeta@example.com"));
+
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path().join("data");
+    let t3_dir = temp.path().join("t3");
+    let cli_home = temp.path().join("cli-home");
+    let mode_flag = temp.path().join("next-login-email");
+    let mock_agy = temp.path().join("mock-agy");
+    fs::create_dir_all(t3_dir.join("userdata")).unwrap();
+    write_json_atomic_0600(
+        &t3_dir.join("userdata").join("settings.json"),
+        &serde_json::json!({ "providerInstances": {} }),
+    )
+    .unwrap();
+
+    fs::write(
+        &mock_agy,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--login" ]; then
+  printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?response_type=code&state=fixture\n\nThen paste the authorization code:\n'
+  IFS= read -r code || exit 1
+  email="$(cat "{mode_flag}")"
+  tok_tag="$(printf '%s' "$email" | tr '@.' '_')"
+  mkdir -p "$ANTIGRAVITY_APP_DATA_DIR"
+  printf '{{"token":{{"refresh_token":"1//0example-rt-%s","access_token":"ya29.example-at","token_type":"Bearer","expiry":"2026-12-31T00:00:00Z"}},"id_token_email":"%s"}}' "$tok_tag" "$email" \
+    > "$ANTIGRAVITY_APP_DATA_DIR/antigravity-oauth-token"
+  exit 0
+fi
+if [ "$1" = "usage" ]; then
+  email="$(sed -n 's/.*"id_token_email":"\([^"]*\)".*/\1/p' usage-home/.gemini/antigravity-cli/antigravity-oauth-token 2>/dev/null)"
+  printf '{{"status":"SUCCESS","command":{{"data":{{"email":"%s","tier":"pro","groups":[{{"name":"Gemini","buckets":[]}}]}}}}}}\n' "$email"
+  exit 0
+fi
+exit 0
+"#,
+            mode_flag = mode_flag.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let service = AppService::new(Some(data_dir.clone())).with_cli_home(cli_home.clone());
+    service
+        .update_settings(UpdateSettingsInput {
+            data_dir: Some(data_dir.display().to_string()),
+            agy_binary_path: Some(mock_agy.display().to_string()),
+            t3_dir: Some(t3_dir.display().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    fs::write(&mode_flag, &dotted).unwrap();
+    let add_start = service
+        .start_official_login(StartOfficialLoginInput {
+            account_id: None,
+            proxy: None,
+        })
+        .await
+        .unwrap();
+    let added = service
+        .complete_official_login(CompleteOfficialLoginInput {
+            session_id: add_start.session_id,
+            callback_input: "4/0example-dotted".to_string(),
+            alias: None,
+            accent_color: None,
+            notes: None,
+            locked: None,
+            sync_to_t3: Some(false),
+        })
+        .await
+        .unwrap();
+    assert_eq!(added.account.email, dotted);
+
+    service
+        .set_account_as_cli_default(&added.account.id, None)
+        .await
+        .unwrap();
+
+    // Google OAuth returns canonical dotless Gmail while account stores dotted Gmail.
+    fs::write(&mode_flag, &dotless).unwrap();
+    let relogin_start = service
+        .start_official_login(StartOfficialLoginInput {
+            account_id: Some(added.account.id.clone()),
+            proxy: None,
+        })
+        .await
+        .unwrap();
+    let relogin_done = service
+        .complete_official_login(CompleteOfficialLoginInput {
+            session_id: relogin_start.session_id,
+            callback_input: "4/0example-dotless".to_string(),
+            alias: None,
+            accent_color: None,
+            notes: None,
+            locked: None,
+            sync_to_t3: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(relogin_done.mode, "relogin");
+    assert_eq!(relogin_done.account.email, dotted);
+    assert!(relogin_done.cli_default_updated);
+
+    // Official new login with Googlemail alias should also dedupe onto existing account rather than duplicate.
+    fs::write(&mode_flag, &dotless_googlemail).unwrap();
+    let dedupe_start = service
+        .start_official_login(StartOfficialLoginInput {
+            account_id: None,
+            proxy: None,
+        })
+        .await
+        .unwrap();
+    let deduped = service
+        .complete_official_login(CompleteOfficialLoginInput {
+            session_id: dedupe_start.session_id,
+            callback_input: "4/0example-googlemail".to_string(),
+            alias: None,
+            accent_color: None,
+            notes: None,
+            locked: None,
+            sync_to_t3: Some(false),
+        })
+        .await
+        .unwrap();
+    assert_eq!(deduped.outcome, "updated");
+    assert_eq!(deduped.account.id, added.account.id);
+    assert_eq!(load_pool(&data_dir).unwrap().accounts.len(), 1);
 }

@@ -7,7 +7,13 @@ import {
   AccountGridCard,
   type AccountItemProps,
 } from "../src/client/components/AccountCard";
-import { AccountFormModal } from "../src/client/components/AccountFormModal";
+import {
+  AccountFormModal,
+  computeAccountEditDiff,
+  reconcileAccountDraftAfterRefresh,
+  type AccountEditBaseline,
+  type AccountEditDraft,
+} from "../src/client/components/AccountFormModal";
 import { BatchProbeModal, ProbeTargetFields } from "../src/client/components/ProbeModal";
 import { AuthorizedDevicesSection } from "../src/client/components/settings/AuthorizedDevicesSection";
 import { SettingsModal } from "../src/client/components/SettingsModal";
@@ -177,6 +183,8 @@ describe("UI visual and interaction invariants", () => {
           autoRefreshOnEnter: true,
           autoRefreshIntervalMinutes: 15,
           closeToTray: true,
+          toggleShortcut: "CommandOrControl+Option+A",
+          autoResolveShortcutConflict: true,
           t3Apply: {
             limit: 3,
             strategy: "highest_remaining",
@@ -287,6 +295,136 @@ describe("UI visual and interaction invariants", () => {
     expect(css).toContain("--topbar-height: 52px;");
   });
 
+  it("keeps notice, badge, toast, filter tabs, and dialogs on restrained semantic status tokens", () => {
+    const noticeSrc = readFileSync(new URL("../src/client/components/ui/notice.tsx", import.meta.url), "utf8");
+    expect(noticeSrc).toContain("border-status-warning/");
+    expect(noticeSrc).toContain("border-status-danger/");
+    expect(noticeSrc).toContain("text-foreground");
+    expect(noticeSrc).not.toContain("border-l-");
+    expect(noticeSrc).not.toMatch(/text-(?:amber|rose)-/);
+
+    const badgeSrc = readFileSync(new URL("../src/client/components/ui/badge.tsx", import.meta.url), "utf8");
+    expect(badgeSrc).toContain("text-status-success");
+    expect(badgeSrc).toContain("text-status-warning");
+    expect(badgeSrc).toContain("text-status-danger");
+    expect(badgeSrc).not.toMatch(/(?:emerald|amber|rose)-/);
+
+    const toastSrc = readFileSync(new URL("../src/client/components/ui/toast.tsx", import.meta.url), "utf8");
+    expect(toastSrc).toContain("border-status-danger/");
+    expect(toastSrc).not.toMatch(/text-rose-/);
+
+    const t3ApplySrc = readFileSync(new URL("../src/client/components/T3ApplyDialog.tsx", import.meta.url), "utf8");
+    expect(t3ApplySrc).not.toMatch(/(?:emerald|amber|rose)-/);
+
+    const appSrc = readFileSync(new URL("../src/client/App.tsx", import.meta.url), "utf8");
+    expect(appSrc).not.toMatch(/issueAccent\s*&&\s*"text-rose-/);
+    expect(appSrc).not.toMatch(/issueAccent\s*\?\s*"text-rose-/);
+  });
+
+  it("avoids duplicate notices and duplicate action buttons in modal and shortcut flows", () => {
+    const formSrc = readFileSync(new URL("../src/client/components/AccountFormModal.tsx", import.meta.url), "utf8");
+    expect(formSrc).toContain("account.healthMessage ? (");
+    expect(formSrc).toContain("t.modals.officialLoginGenerateLink");
+    expect(formSrc).toContain("isEdit && !hasEditChanges");
+    expect(formSrc).toContain("reloginImmediateSavedNotice");
+
+    const appSrcForModal = readFileSync(new URL("../src/client/App.tsx", import.meta.url), "utf8");
+    expect(appSrcForModal).toContain("reloginNoticeRevision");
+
+    const loginFlowSrc = readFileSync(new URL("../src/client/components/OfficialLoginFlow.tsx", import.meta.url), "utf8");
+    expect(loginFlowSrc).not.toContain("t.modals.officialLoginGenerateLink");
+
+    const reloginSrc = readFileSync(new URL("../src/client/components/ReloginModal.tsx", import.meta.url), "utf8");
+    expect(reloginSrc).toContain("t.modals.officialLoginGenerateLink");
+
+    const shortcutSrc = readFileSync(new URL("../src/client/components/settings/ShortcutField.tsx", import.meta.url), "utf8");
+    expect(shortcutSrc).toContain("!checkResult.suggestedShortcut");
+  });
+
+  it("tracks AccountFormModal edit dirty state separately from immediate re-login updates", () => {
+    const expiredAcc = {
+      ...baseProps.account,
+      tier: "unknown" as const,
+      notes: "original note",
+      healthStatus: "auth_expired" as const,
+      t3LiveStatus: {
+        ...baseProps.account.t3LiveStatus,
+        injected: true,
+        enabled: true,
+        displayName: "monochrome",
+        accentColor: "#3B82F6",
+        hiddenModels: [],
+      },
+    };
+    const baseline: AccountEditBaseline = {
+      fallbackAccent: "#10B981",
+      initialDisplayName: "monochrome",
+    };
+    const initialDraft: AccountEditDraft = {
+      email: expiredAcc.email,
+      accountTier: expiredAcc.tier,
+      notes: expiredAcc.notes,
+      locked: expiredAcc.locked,
+      t3ApplyLocked: Boolean(expiredAcc.t3ApplyLocked),
+      proxyOverride: expiredAcc.proxy,
+      t3Enabled: true,
+      t3DisplayName: "monochrome",
+      t3AccentColor: "#3B82F6",
+      t3HiddenModels: [],
+    };
+
+    expect(computeAccountEditDiff(expiredAcc, initialDraft, baseline).hasChanges).toBe(false);
+    expect(
+      computeAccountEditDiff(expiredAcc, { ...initialDraft, notes: "updated note" }, baseline)
+        .hasChanges
+    ).toBe(true);
+    expect(
+      computeAccountEditDiff(expiredAcc, { ...initialDraft, t3Enabled: false }, baseline)
+        .shouldSyncT3
+    ).toBe(true);
+
+    const refreshedAfterRelogin = {
+      ...expiredAcc,
+      tier: "pro" as const,
+      healthStatus: "healthy" as const,
+    };
+
+    // Unmodified draft follows refreshed metadata and stays clean (no Save prompt needed after re-login).
+    const cleanReconciled = reconcileAccountDraftAfterRefresh(
+      expiredAcc,
+      refreshedAfterRelogin,
+      initialDraft,
+      baseline
+    );
+    expect(cleanReconciled.draft.accountTier).toBe("pro");
+    expect(
+      computeAccountEditDiff(refreshedAfterRelogin, cleanReconciled.draft, {
+        ...baseline,
+        initialDisplayName: cleanReconciled.nextInitialDisplayName,
+      }).hasChanges
+    ).toBe(false);
+
+    // User's unsaved note edits stay intact across re-login while untouched refreshed fields update cleanly.
+    const dirtyDraft: AccountEditDraft = {
+      ...initialDraft,
+      notes: "unsaved local note",
+    };
+    const dirtyReconciled = reconcileAccountDraftAfterRefresh(
+      expiredAcc,
+      refreshedAfterRelogin,
+      dirtyDraft,
+      baseline
+    );
+    expect(dirtyReconciled.draft.notes).toBe("unsaved local note");
+    expect(dirtyReconciled.draft.accountTier).toBe("pro");
+    expect(
+      computeAccountEditDiff(refreshedAfterRelogin, dirtyReconciled.draft, {
+        ...baseline,
+        initialDisplayName: dirtyReconciled.nextInitialDisplayName,
+      }).hasChanges
+    ).toBe(true);
+  });
+
   it("keeps T3 target filters aligned with the compact account filter tabs", () => {
     const css = readFileSync(new URL("../src/client/index.css", import.meta.url), "utf8");
     const targetFilterStyles = css.match(/\.ah-target-filter-tab \{([\s\S]*?)\}/)?.[1] ?? "";
@@ -392,12 +530,24 @@ describe("UI visual and interaction invariants", () => {
     expect(loginFlowSrc).toContain("completeOfficialLogin");
     expect(loginFlowSrc).toContain("cancelOfficialLogin");
     expect(loginFlowSrc).toContain("openAuthBrowserUrl");
+    expect(loginFlowSrc).toContain("<AccountIssueAlert");
+
+    const reloginModalSrc = readFileSync(
+      new URL("../src/client/components/ReloginModal.tsx", import.meta.url),
+      "utf8"
+    );
+    expect(reloginModalSrc).toContain("<CopyableAccountEmail");
 
     const formSrc = readFileSync(
       new URL("../src/client/components/AccountFormModal.tsx", import.meta.url),
       "utf8"
     );
     expect(formSrc).toContain("<OfficialLoginFlow");
+    expect(formSrc).toContain("<AccountIssueAlert");
+    expect(formSrc).toContain("isAuthExpiredIssue");
+    expect(formSrc).toContain("isValidationIssue");
+    expect(formSrc).toContain("validationIssueNotice");
+    expect(formSrc).toContain("!isAuthExpiredIssue");
     expect(formSrc).toContain("tabOfficialLogin");
     expect(formSrc).toContain("tabManualImport");
     expect(formSrc).toContain("resolveRtAccount");
@@ -517,6 +667,12 @@ describe("UI visual and interaction invariants", () => {
       "modals.jsonPreviewSummary",
       "modals.proxyOverrideRowLabel",
       "proxyStatusHint",
+      "issueDetails.copyVerificationLink",
+      "issueDetails.copyAccount",
+      "keepAliveBanner",
+      "keepAliveAction",
+      "keepAliveLastActive",
+      "toasts.keepAliveDone",
     ]) {
       expect(zhKeys).toContain(key);
     }
@@ -612,7 +768,9 @@ describe("UI visual and interaction invariants", () => {
     expect(appSrc).not.toContain("refreshBatchQuota");
     expect(appSrc).not.toContain("id: `target-${item.id}`");
     expect(appSrc).toContain("refreshFiltered");
-    expect(appSrc).toContain("blockedWhileRefreshing");
+    expect(appSrc).toContain("refreshSingleQuota");
+    expect(appSrc).toContain("quotaRefreshLocked: false");
+    expect(appSrc).toContain("t3ApplyDisabled={false}");
 
     const probeModalSrc = readFileSync(
       new URL("../src/client/components/ProbeModal.tsx", import.meta.url),
@@ -622,6 +780,12 @@ describe("UI visual and interaction invariants", () => {
     expect(probeModalSrc).toContain("hydrogen");
     expect(probeModalSrc).toContain("resolveCommonProbeModelCatalog");
     expect(probeModalSrc).toContain("BatchProbeModal");
+    const singleProbeModalSrc = probeModalSrc.slice(
+      probeModalSrc.indexOf("export function ProbeModal"),
+      probeModalSrc.indexOf("export function BatchProbeModal")
+    );
+    expect(singleProbeModalSrc).toContain("onOpenChange={(open) => !open && onClose()}");
+    expect(singleProbeModalSrc).not.toMatch(/<DialogContent[^>]*\bbusy=/);
 
     const resolution = resolveCommonProbeModelCatalog(
       [
@@ -704,6 +868,8 @@ describe("UI visual and interaction invariants", () => {
     );
     expect(t3ApplySrc).toContain("w-auto min-w-[6.75rem] max-w-full");
     expect(t3ApplySrc).not.toContain("h-7 w-28");
+    expect(t3ApplySrc).toContain("blockedWhileRefreshing");
+    expect(t3ApplySrc).toContain("quotaRevision");
 
     const primitivesSrc = readFileSync(
       new URL("../src/client/components/SettingPrimitives.tsx", import.meta.url),
@@ -830,5 +996,19 @@ describe("UI visual and interaction invariants", () => {
     );
     expect(tableIssueHtml).toContain("重新登录 · monochrome@example.com");
     expect(tableIssueHtml).toContain("401 UNAUTHENTICATED: token expired in fixture");
+
+    const settingsModalSrc = readFileSync(
+      new URL("../src/client/components/SettingsModal.tsx", import.meta.url),
+      "utf8"
+    );
+    const shortcutFieldSrc = readFileSync(
+      new URL("../src/client/components/settings/ShortcutField.tsx", import.meta.url),
+      "utf8"
+    );
+    expect(settingsModalSrc).toContain("<ShortcutField");
+    expect(settingsModalSrc).toContain("shortcutAutoResolveLabel");
+    expect(shortcutFieldSrc).toContain("checkToggleShortcut");
+    expect(shortcutFieldSrc).toContain("resolveToggleShortcut");
+    expect(shortcutFieldSrc).toContain("setToggleShortcutPaused");
   });
 });

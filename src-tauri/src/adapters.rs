@@ -375,6 +375,7 @@ fn normalize_object(
                 client_secret,
                 project_id,
                 auth_method,
+                refreshed_at: None,
             },
         },
         warnings,

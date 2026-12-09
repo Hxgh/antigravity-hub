@@ -25,6 +25,7 @@ import type {
   QuotaJobScope,
   QuotaJobSnapshot,
   RtResolveResult,
+  ShortcutCheckResult,
   SourceFormat,
   StartProbeBatchResult,
   StartQuotaRefreshResult,
@@ -34,6 +35,7 @@ import type {
   T3ApplySettings,
   T3SyncResponse,
   T3ToggleResponse,
+  ToggleShortcutStatus,
   WebPairingResult,
   WebServerConfig,
   WebServerStatus,
@@ -250,6 +252,8 @@ export function updateSettings(input: {
   autoRefreshOnEnter?: boolean;
   autoRefreshIntervalMinutes?: number;
   closeToTray?: boolean;
+  toggleShortcut?: string;
+  autoResolveShortcutConflict?: boolean;
   t3Apply?: T3ApplySettings;
   globalProxy?: GlobalProxySettings;
   savedProxies?: string[];
@@ -706,4 +710,36 @@ export function revokeWebDevice(deviceId: string): Promise<WebServerStatus> {
 
 export function revokeAllWebDevices(): Promise<WebServerStatus> {
   return invoke<WebServerStatus>("revoke_all_web_devices");
+}
+
+export function getToggleShortcutStatus(): Promise<ToggleShortcutStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("Global shortcuts are managed from the Desktop host.");
+  }
+  return invoke<ToggleShortcutStatus>("get_toggle_shortcut_status");
+}
+
+export function checkToggleShortcut(shortcut: string): Promise<ShortcutCheckResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Global shortcuts are managed from the Desktop host.");
+  }
+  return invoke<ShortcutCheckResult>("check_toggle_shortcut", { shortcut });
+}
+
+export function resolveToggleShortcut(
+  preferred?: string | null
+): Promise<ShortcutCheckResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Global shortcuts are managed from the Desktop host.");
+  }
+  return invoke<ShortcutCheckResult>("resolve_toggle_shortcut", {
+    preferred: preferred ?? null,
+  });
+}
+
+export function setToggleShortcutPaused(paused: boolean): Promise<ToggleShortcutStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("Global shortcuts are managed from the Desktop host.");
+  }
+  return invoke<ToggleShortcutStatus>("set_toggle_shortcut_paused", { paused });
 }

@@ -8,8 +8,10 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::models::{
-    BatchRefreshFrame, DedupeStrategy, ExportFormat, HubEvent, QuotaJobScope, SourceFormat,
-    StateChangedPayload, T3ToggleResponse, WebServerConfig, WebServerStatus,
+    BatchRefreshFrame, BatchRefreshProgressEvent, BatchRefreshState, DedupeStrategy, ExportFormat,
+    HubEvent, ProbeAccountProgressStatus, ProbeProgressPayload, QuotaAccountProgressStatus,
+    QuotaJobScope, QuotaProgressPayload, QuotaRefreshPhase, SourceFormat, StateChangedPayload,
+    T3ToggleResponse, WebServerConfig, WebServerStatus,
 };
 use crate::services::{
     AddManualAccountInput, AppService, CancelOfficialLoginInput, CompleteOfficialLoginInput,
@@ -510,13 +512,19 @@ async fn respond_sse_events(
     let mut shutdown_rx = service.web_manager.subscribe_shutdown();
     let initial_job = service.current_quota_job();
     let initial_probe_job = service.current_probe_job();
+    let initial_single_quotas = service.active_single_quotas();
+    let initial_single_probes = service.active_single_probes();
     let use_chunked = req.http_version() == &(1, 1);
 
     let (send, receive) = std::sync::mpsc::channel::<SseFrame>();
     let writer =
         tokio::task::spawn_blocking(move || write_sse_stream(req, receive, use_chunked));
 
-    if !initial_job.running && !initial_probe_job.running {
+    if !initial_job.running
+        && !initial_probe_job.running
+        && initial_single_quotas.is_empty()
+        && initial_single_probes.is_empty()
+    {
         if send.send(SseFrame::Ping).is_err() {
             return;
         }
@@ -536,6 +544,44 @@ async fn respond_sse_events(
                 .is_err()
         {
             return;
+        }
+        for (account_id, status) in initial_single_quotas {
+            let phase = match status {
+                QuotaAccountProgressStatus::Models => QuotaRefreshPhase::Models,
+                _ => QuotaRefreshPhase::Usage,
+            };
+            let ev = HubEvent::QuotaProgress(QuotaProgressPayload {
+                job_id: 0,
+                scope: QuotaJobScope::Single,
+                elapsed_ms: None,
+                progress: BatchRefreshProgressEvent {
+                    current: 1,
+                    total: 1,
+                    account_id,
+                    state: BatchRefreshState::Running { phase },
+                },
+            });
+            if send.send(SseFrame::Event(Box::new(ev))).is_err() {
+                return;
+            }
+        }
+        for (account_id, status) in initial_single_probes {
+            if status == ProbeAccountProgressStatus::Probing {
+                let ev = HubEvent::ProbeProgress(Box::new(ProbeProgressPayload {
+                    job_id: 0,
+                    model: String::new(),
+                    current: 1,
+                    total: 1,
+                    account_id,
+                    status,
+                    elapsed_ms: None,
+                    probe: None,
+                    account: None,
+                }));
+                if send.send(SseFrame::Event(Box::new(ev))).is_err() {
+                    return;
+                }
+            }
         }
     }
 
@@ -849,8 +895,10 @@ async fn handle_authenticated_api(
                 || input.default_oauth_client_id.is_some()
                 || input.default_oauth_client_secret.is_some()
                 || input.clear_default_oauth_client_secret == Some(true)
+                || input.toggle_shortcut.is_some()
+                || input.auto_resolve_shortcut_conflict.is_some()
             {
-                return Err("本机路径和 OAuth 客户端由桌面端管理".to_string());
+                return Err("本机路径、OAuth 客户端和桌面快捷键由桌面端管理".to_string());
             }
             let updated = service.update_settings(input).await?;
             serde_json::to_value(updated).map_err(|e| e.to_string())

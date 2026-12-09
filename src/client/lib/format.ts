@@ -559,6 +559,24 @@ export function formatT3DisplayName(account: PublicAccount, format: T3NameFormat
   }
 }
 
+export function canonicalEmailKey(email?: string | null): string {
+  const trimmed = (email ?? "").trim().toLowerCase();
+  const atIndex = trimmed.lastIndexOf("@");
+  if (atIndex <= 0) return trimmed;
+  const local = trimmed.slice(0, atIndex);
+  const domain = trimmed.slice(atIndex + 1);
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    return `${local.replaceAll(".", "")}@gmail.com`;
+  }
+  return trimmed;
+}
+
+export function emailsMatch(a?: string | null, b?: string | null): boolean {
+  const ka = canonicalEmailKey(a);
+  const kb = canonicalEmailKey(b);
+  return ka.length > 0 && ka === kb;
+}
+
 export function defaultT3DisplayName(account: PublicAccount): string {
   if (account.t3LiveStatus.displayName) return account.t3LiveStatus.displayName;
   if (account.t3Binding?.displayName) return account.t3Binding.displayName;

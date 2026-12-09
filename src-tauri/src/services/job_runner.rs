@@ -1,5 +1,6 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,34 +8,131 @@ use chrono::Utc;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
-/// RAII reservation that removes an account ID from an active-job set on drop.
-pub(super) struct ActiveAccountGuard {
-    active: Arc<std::sync::Mutex<HashSet<String>>>,
-    account_id: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SandboxOpKind {
+    Quota,
+    Probe,
 }
 
-impl ActiveAccountGuard {
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ActiveSandboxOp {
+    lease_id: u64,
+    kind: SandboxOpKind,
+}
+
+/// Lease-scoped RAII reservation preventing concurrent `agy` sandbox mutations
+/// on the same account ID while allowing independent accounts to run in parallel.
+pub(super) struct SandboxLeaseGuard {
+    active: Arc<std::sync::Mutex<HashMap<String, ActiveSandboxOp>>>,
+    account_id: String,
+    lease_id: u64,
+}
+
+impl SandboxLeaseGuard {
     pub(super) fn acquire(
-        active: &Arc<std::sync::Mutex<HashSet<String>>>,
+        active: &Arc<std::sync::Mutex<HashMap<String, ActiveSandboxOp>>>,
+        next_lease_id: &AtomicU64,
         account_id: &str,
-        lock_err: &str,
-        busy_err: &str,
+        kind: SandboxOpKind,
     ) -> Result<Self, String> {
-        let mut set = active.lock().map_err(|_| lock_err.to_string())?;
-        if !set.insert(account_id.to_string()) {
-            return Err(busy_err.to_string());
+        let mut map = active
+            .lock()
+            .map_err(|_| "账号任务状态锁异常".to_string())?;
+        if let Some(existing) = map.get(account_id) {
+            let msg = match existing.kind {
+                SandboxOpKind::Quota => "该账号正在查额中，请稍候",
+                SandboxOpKind::Probe => "该账号正在测活中，请稍候",
+            };
+            return Err(msg.to_string());
         }
+        let lease_id = next_lease_id.fetch_add(1, Ordering::Relaxed) + 1;
+        map.insert(account_id.to_string(), ActiveSandboxOp { lease_id, kind });
         Ok(Self {
             active: active.clone(),
             account_id: account_id.to_string(),
+            lease_id,
         })
+    }
+
+    pub(super) fn lease_id(&self) -> u64 {
+        self.lease_id
     }
 }
 
-impl Drop for ActiveAccountGuard {
+impl Drop for SandboxLeaseGuard {
     fn drop(&mut self) {
-        if let Ok(mut set) = self.active.lock() {
-            set.remove(&self.account_id);
+        if let Ok(mut map) = self.active.lock() {
+            if map
+                .get(&self.account_id)
+                .is_some_and(|entry| entry.lease_id == self.lease_id)
+            {
+                map.remove(&self.account_id);
+            }
+        }
+    }
+}
+
+pub(super) struct SingleStatusHandle<S: Copy> {
+    statuses: Arc<std::sync::Mutex<HashMap<String, (u64, S)>>>,
+    account_id: String,
+    lease_id: u64,
+}
+
+impl<S: Copy> SingleStatusHandle<S> {
+    pub(super) fn update(&self, next: S) {
+        if let Ok(mut map) = self.statuses.lock() {
+            if let Some(entry) = map.get_mut(&self.account_id) {
+                if entry.0 == self.lease_id {
+                    entry.1 = next;
+                }
+            }
+        }
+    }
+}
+
+/// Lease-scoped RAII entry in an active single-account status map so reconnect snapshots
+/// stay accurate and aborted futures never leak stale entries.
+pub(super) struct SingleStatusGuard<S: Copy> {
+    handle: SingleStatusHandle<S>,
+}
+
+impl<S: Copy> SingleStatusGuard<S> {
+    pub(super) fn enter(
+        statuses: &Arc<std::sync::Mutex<HashMap<String, (u64, S)>>>,
+        lease_id: u64,
+        account_id: &str,
+        initial: S,
+    ) -> Self {
+        if let Ok(mut map) = statuses.lock() {
+            map.insert(account_id.to_string(), (lease_id, initial));
+        }
+        Self {
+            handle: SingleStatusHandle {
+                statuses: statuses.clone(),
+                account_id: account_id.to_string(),
+                lease_id,
+            },
+        }
+    }
+
+    pub(super) fn handle(&self) -> SingleStatusHandle<S> {
+        SingleStatusHandle {
+            statuses: self.handle.statuses.clone(),
+            account_id: self.handle.account_id.clone(),
+            lease_id: self.handle.lease_id,
+        }
+    }
+}
+
+impl<S: Copy> Drop for SingleStatusGuard<S> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.handle.statuses.lock() {
+            if map
+                .get(&self.handle.account_id)
+                .is_some_and(|entry| entry.0 == self.handle.lease_id)
+            {
+                map.remove(&self.handle.account_id);
+            }
         }
     }
 }

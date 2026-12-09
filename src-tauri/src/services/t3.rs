@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use crate::models::{
-    distinct_model_count, AccountHealthStatus, AccountRecord, AppSettings, T3SyncResponse,
+    distinct_model_count, emails_match, AccountHealthStatus, AccountRecord, AppSettings,
+    T3SyncResponse,
 };
 use crate::store::{save_pool, save_settings, to_public_account};
 use crate::t3_sync::{
     compute_live_status_for_account, discover_local_oauth_client_from_t3, inspect_t3_instances,
-    read_active_agy_cli_email, remove_t3_instance, set_account_as_agy_cli_default,
-    sync_account_to_t3, toggle_t3_instance_enabled, ApplyInstanceState, SyncT3Input,
-    T3ApplyInventory,
+    read_active_agy_cli_email, reconcile_pool_oauth_with_targets, remove_t3_instance,
+    set_account_as_agy_cli_default, sync_account_to_t3, sync_single_account_tokens_with_targets,
+    toggle_t3_instance_enabled, ApplyInstanceState, SyncT3Input, T3ApplyInventory,
 };
 
 use super::{
@@ -45,7 +46,7 @@ fn build_apply_account(
     }
     let metrics = crate::t3_apply::measure_quota(account, min_quota_percent, now);
     let is_cli_default = agy_cli_active_email
-        .is_some_and(|cli_email| cli_email.eq_ignore_ascii_case(&account.email));
+        .is_some_and(|cli_email| emails_match(cli_email, &account.email));
     let unavailable_reason = if account.disabled {
         Some("disabled".to_string())
     } else if account.oauth.refresh_token.trim().is_empty() {
@@ -192,9 +193,21 @@ fn plan_t3_apply(
 impl AppService {
     pub async fn preview_t3_apply(&self) -> Result<T3ApplyPlan, String> {
         let _guard = self.op_lock.lock().await;
-        let (_dir, settings, pool) = self.load_state().await?;
+        let (dir, settings, mut pool) = self.load_state().await?;
         settings.t3_apply.validate()?;
-        let inventory = T3ApplyInventory::read(Path::new(&settings.t3_dir), &pool.accounts)?;
+        let t3_dir = Path::new(&settings.t3_dir);
+        let (t3_instances, _, _) =
+            inspect_t3_instances(t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+        if reconcile_pool_oauth_with_targets(
+            &dir,
+            &settings,
+            &mut pool.accounts,
+            &t3_instances,
+            self.cli_home.as_deref(),
+        ) {
+            save_pool(&dir, &pool)?;
+        }
+        let inventory = T3ApplyInventory::read(t3_dir, &pool.accounts)?;
         let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
         Ok(plan_t3_apply(
             &pool.accounts,
@@ -210,6 +223,17 @@ impl AppService {
         let (dir, mut settings, mut pool) = self.load_state().await?;
         settings.t3_apply.validate()?;
         let t3_dir = Path::new(&settings.t3_dir);
+        let (t3_instances, _, _) =
+            inspect_t3_instances(t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+        if reconcile_pool_oauth_with_targets(
+            &dir,
+            &settings,
+            &mut pool.accounts,
+            &t3_instances,
+            self.cli_home.as_deref(),
+        ) {
+            save_pool(&dir, &pool)?;
+        }
         let inventory = T3ApplyInventory::read(t3_dir, &pool.accounts)?;
         let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
         let (actual, enable, remove) = plan_t3_apply(
@@ -258,6 +282,15 @@ impl AppService {
             .ok_or_else(|| format!("未找到账号 {}", req.account_id))?;
 
         let t3_dir = PathBuf::from(&settings.t3_dir);
+        let (t3_instances, _, _) =
+            inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+        sync_single_account_tokens_with_targets(
+            &dir,
+            &settings,
+            &mut pool.accounts[idx],
+            &t3_instances,
+            self.cli_home.as_deref(),
+        );
         if settings.default_oauth_client_id.is_none()
             || settings.default_oauth_client_secret.is_none()
         {

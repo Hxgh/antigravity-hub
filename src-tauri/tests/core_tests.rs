@@ -605,6 +605,7 @@ exit 1
             default_oauth_client_secret: Some("example-default-client-secret".to_string()),
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .expect("update settings");
@@ -901,6 +902,7 @@ async fn test_sync_defaults_import_from_t3_and_batch_actions() {
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: Some(true),
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1626,6 +1628,7 @@ async fn manual_add_auto_defaults_and_proxy_inheritance_resyncs_t3() {
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1678,6 +1681,7 @@ async fn manual_add_auto_defaults_and_proxy_inheritance_resyncs_t3() {
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1768,6 +1772,7 @@ gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n";
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -2003,6 +2008,7 @@ exit 0
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -2098,6 +2104,7 @@ exit 0
             default_oauth_client_secret: None,
             clear_default_oauth_client_secret: None,
             web_server: None,
+            ..Default::default()
         })
         .await
         .unwrap();

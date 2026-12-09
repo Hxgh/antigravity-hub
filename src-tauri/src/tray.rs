@@ -89,44 +89,87 @@ pub fn request_explicit_quit(app: &AppHandle) {
 pub fn open_or_focus_main_window(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = handle.set_activation_policy(tauri::ActivationPolicy::Regular);
-        }
+        open_or_focus_main_window_on_main_thread(&handle);
+    });
+}
 
-        if let Some(win) = handle.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
-            return;
-        }
+/// Toggle main window visibility/focus from a global shortcut:
+/// if currently visible, unminimized, and focused, hide/close it cleanly;
+/// otherwise summon, show, and focus it.
+pub fn toggle_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let is_active_visible = handle.get_webview_window("main").is_some_and(|win| {
+            win.is_visible().unwrap_or(false)
+                && !win.is_minimized().unwrap_or(false)
+                && win.is_focused().unwrap_or(false)
+        });
 
-        let builder = WebviewWindowBuilder::new(
-            &handle,
-            "main",
-            WebviewUrl::App("index.html".into()),
-        )
-        .title("")
-        .inner_size(1120.0, 740.0)
-        .min_inner_size(420.0, 540.0)
-        .center()
-        .resizable(true)
-        .visible(false);
-
-        #[cfg(target_os = "macos")]
-        let builder = builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
-
-        if let Ok(win) = builder.build() {
-            #[cfg(target_os = "macos")]
-            crate::macos_window::configure_window(&win);
-
-            if let Some(runtime) = handle.try_state::<DesktopRuntimeState>() {
-                restore_window_state(&win, &runtime.data_dir);
+        if is_active_visible {
+            if let Some(win) = handle.get_webview_window("main") {
+                let runtime = handle.try_state::<DesktopRuntimeState>();
+                if let Some(ref rt) = runtime {
+                    rt.tracker.capture(&win, true);
+                }
+                let close_to_tray = runtime
+                    .as_ref()
+                    .map(|rt| rt.close_to_tray.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                if close_to_tray {
+                    let _ = win.close();
+                } else {
+                    let _ = win.hide();
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = handle.hide();
+                    }
+                }
             }
-            let _ = win.show();
-            let _ = win.set_focus();
+        } else {
+            open_or_focus_main_window_on_main_thread(&handle);
         }
     });
+}
+
+fn open_or_focus_main_window_on_main_thread(handle: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = handle.set_activation_policy(tauri::ActivationPolicy::Regular);
+        let _ = handle.show();
+    }
+
+    if let Some(win) = handle.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        handle,
+        "main",
+        WebviewUrl::App("index.html".into()),
+    )
+    .title("")
+    .inner_size(1120.0, 740.0)
+    .min_inner_size(420.0, 540.0)
+    .center()
+    .resizable(true)
+    .visible(false);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    if let Ok(win) = builder.build() {
+        #[cfg(target_os = "macos")]
+        crate::macos_window::configure_window(&win);
+
+        if let Some(runtime) = handle.try_state::<DesktopRuntimeState>() {
+            restore_window_state(&win, &runtime.data_dir);
+        }
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
 }

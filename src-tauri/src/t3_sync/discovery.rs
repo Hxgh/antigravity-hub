@@ -9,11 +9,16 @@ use crate::fs_safe::{
     create_timestamped_backup_0600, ensure_dir_0700, write_json_atomic_0600,
 };
 use crate::models::{
-    AccountHealthStatus, AccountProxyConfig, AccountProxyMode, AccountRecord, AccountTier,
-    OAuthMaterial, QuotaBucket, QuotaGroup, QuotaSnapshot, SourceFormat, T3Binding,
-    T3InstanceSummary,
+    emails_match, AccountHealthStatus, AccountProxyConfig, AccountProxyMode, AccountRecord,
+    AccountTier, AppSettings, OAuthMaterial, QuotaBucket, QuotaGroup, QuotaSnapshot, SourceFormat,
+    T3Binding, T3InstanceSummary,
 };
 use crate::proxy::{normalize_no_proxy, normalize_proxy_url};
+use crate::sandbox::{
+    build_oauth_file_payload, is_candidate_oauth_fresher, manager_sandbox_dir,
+    merge_fresher_oauth_into_account, parse_oauth_expiry, read_oauth_snapshot_from_file,
+    sync_oauth_files_in_existing_sandbox, sync_refreshed_oauth_from_sandbox,
+};
 
 use super::{
     pick_default_accent_color, read_settings_json_map, t3_cache_file_path,
@@ -411,6 +416,7 @@ pub fn collect_accounts_from_t3(
                 client_secret,
                 project_id: None,
                 auth_method,
+                refreshed_at: None,
             },
             proxy,
             binding: T3Binding {
@@ -519,7 +525,7 @@ pub fn merge_t3_imported_entry(
             .as_ref()
             .is_some_and(|b| b.instance_id == entry.binding.instance_id)
             || (!entry.email.ends_with("@t3.local")
-                && a.email.eq_ignore_ascii_case(&entry.email))
+                && emails_match(&a.email, &entry.email))
             || a.oauth.refresh_token == entry.oauth.refresh_token
     }) {
         entry.binding.resume_on_pool_enable = !entry.binding.enabled
@@ -594,4 +600,118 @@ pub fn merge_t3_imported_entry(
         updated_at: now,
     });
     (true, false)
+}
+
+fn is_synthetic_account_email(email: &str) -> bool {
+    let norm = email.trim().to_ascii_lowercase();
+    norm.is_empty() || norm.ends_with("@unknown.local") || norm.ends_with("@antigravity.local")
+}
+
+/// Reconciles an account's OAuth credentials bidirectionally across Hub sandboxes,
+/// linked T3 Code sandboxes, and a matching active `agy` CLI default file.
+/// Returns `true` if `account` was updated in memory and should be persisted to `pool.json`.
+pub fn sync_single_account_tokens_with_targets(
+    data_dir: &Path,
+    settings: &AppSettings,
+    account: &mut AccountRecord,
+    t3_instances: &[T3InstanceSummary],
+    cli_home_override: Option<&Path>,
+) -> bool {
+    let t3_dir = PathBuf::from(&settings.t3_dir);
+    let mut sandboxes = vec![manager_sandbox_dir(data_dir, &account.id)];
+    let mut seen_instances = Vec::new();
+    if let Some(ref binding) = account.t3_binding {
+        if validate_t3_instance_id(&binding.instance_id).is_ok() {
+            seen_instances.push(binding.instance_id.clone());
+        }
+    }
+    for inst in t3_instances {
+        if inst.linked_account_id.as_deref() == Some(account.id.as_str())
+            && validate_t3_instance_id(&inst.instance_id).is_ok()
+            && !seen_instances.iter().any(|id| id == &inst.instance_id)
+        {
+            seen_instances.push(inst.instance_id.clone());
+        }
+    }
+    for inst_id in seen_instances {
+        sandboxes.push(t3_sandbox_dir(&t3_dir, &inst_id));
+    }
+
+    let mut pulled_change = false;
+    for sandbox_dir in &sandboxes {
+        if sandbox_dir.is_dir() && sync_refreshed_oauth_from_sandbox(sandbox_dir, account) {
+            pulled_change = true;
+        }
+    }
+
+    let cli_path = agy_cli_token_file_path(cli_home_override);
+    let known_email = !is_synthetic_account_email(&account.email);
+    if known_email {
+        if let Some(ref path) = cli_path {
+            if let Some((cli_oauth, Some(cli_email))) = read_oauth_snapshot_from_file(path) {
+                if emails_match(&cli_email, &account.email)
+                    && merge_fresher_oauth_into_account(account, &cli_oauth, Some(&cli_email))
+                {
+                    pulled_change = true;
+                }
+            }
+        }
+    }
+
+    if pulled_change {
+        account.updated_at = Utc::now().to_rfc3339();
+    }
+
+    for sandbox_dir in &sandboxes {
+        if sandbox_dir.is_dir() {
+            let _ = sync_oauth_files_in_existing_sandbox(sandbox_dir, account, settings);
+        }
+    }
+
+    if known_email {
+        if let Some(ref path) = cli_path {
+            if read_active_agy_cli_email(cli_home_override)
+                .is_some_and(|active| emails_match(&active, &account.email))
+            {
+                let should_push = match read_oauth_snapshot_from_file(path) {
+                    Some((cli_oauth, _)) => {
+                        !is_candidate_oauth_fresher(&account.oauth, &cli_oauth)
+                            && (is_candidate_oauth_fresher(&cli_oauth, &account.oauth)
+                                || (cli_oauth.refresh_token.trim()
+                                    != account.oauth.refresh_token.trim()
+                                    && parse_oauth_expiry(account.oauth.expiry.as_deref())
+                                        >= parse_oauth_expiry(cli_oauth.expiry.as_deref())))
+                    }
+                    None => false,
+                };
+                if should_push {
+                    let _ = write_json_atomic_0600(path, &build_oauth_file_payload(account));
+                }
+            }
+        }
+    }
+
+    pulled_change
+}
+
+pub fn reconcile_pool_oauth_with_targets(
+    data_dir: &Path,
+    settings: &AppSettings,
+    accounts: &mut [AccountRecord],
+    t3_instances: &[T3InstanceSummary],
+    cli_home_override: Option<&Path>,
+) -> bool {
+    let mut changed = false;
+    for account in accounts {
+        if sync_single_account_tokens_with_targets(
+            data_dir,
+            settings,
+            account,
+            t3_instances,
+            cli_home_override,
+        ) {
+            changed = true;
+        }
+    }
+    changed
 }

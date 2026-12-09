@@ -14,7 +14,8 @@ use t3_antigravity_manager_lib::http_bridge::{
     start_embedded_web_server, stop_embedded_web_server,
 };
 use t3_antigravity_manager_lib::models::{
-    AppSettings, DedupeStrategy, GlobalProxySettings, WebServerConfig,
+    AccountHealthStatus, AppSettings, BatchRefreshState, DedupeStrategy, GlobalProxySettings,
+    HubEvent, QuotaAccountProgressStatus, QuotaJobScope, WebServerConfig,
 };
 use t3_antigravity_manager_lib::services::{AppService, SyncT3Request};
 use t3_antigravity_manager_lib::store::{load_pool, pool_file_path, save_pool, save_settings};
@@ -178,6 +179,8 @@ esac
         auto_refresh_on_enter: false,
         auto_refresh_interval_minutes: 20,
         close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
         t3_apply: Default::default(),
         global_proxy: GlobalProxySettings {
             proxy_url: String::new(),
@@ -742,6 +745,8 @@ esac
         auto_refresh_on_enter: false,
         auto_refresh_interval_minutes: 20,
         close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
         t3_apply: Default::default(),
         global_proxy: GlobalProxySettings {
             proxy_url: String::new(),
@@ -933,4 +938,380 @@ esac
     assert_eq!(single_acc.last_probe.as_ref().unwrap().model, "gemini-4-hydrogen-low");
 
     stop_embedded_web_server(&service).await.unwrap();
+}
+
+#[tokio::test]
+async fn keep_alive_job_targets_only_dormant_accounts_and_syncs_refreshed_tokens() {
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path().join("data");
+    let t3_dir = temp.path().join("t3");
+    let cli_home = temp.path().join("cli-home");
+    let mock_agy = temp.path().join("agy-keepalive-mock");
+    fs::create_dir_all(t3_dir.join("userdata")).unwrap();
+    fs::write(
+        t3_dir.join("userdata/settings.json"),
+        r#"{"providerInstances":{}}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        &mock_agy,
+        r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  email="$(sed -n 's/.*"id_token_email":[[:space:]]*"\([^"]*\)".*/\1/p' usage-home/.gemini/antigravity-cli/antigravity-oauth-token 2>/dev/null)"
+  printf '%s\n' "$email" >> ../../keepalive-usage.log
+  mkdir -p usage-home/.gemini/antigravity-cli
+  printf '{"token":{"access_token":"ya29.example-refreshed-keepalive","refresh_token":"1//0example-dormant","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"},"id_token_email":"%s"}' "$email" \
+    > usage-home/.gemini/antigravity-cli/antigravity-oauth-token
+  echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"id":"5h","window":"5h","remaining_fraction":0.9}]}]}}}'
+  exit 0
+fi
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n'
+  exit 0
+fi
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&mock_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let settings = AppSettings {
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        agy_binary_path: mock_agy.to_string_lossy().into_owned(),
+        t3_dir: t3_dir.to_string_lossy().into_owned(),
+        stagger_delay_ms: 0,
+        quota_concurrency: 2,
+        probe_concurrency: 2,
+        auto_refresh_on_enter: false,
+        auto_refresh_interval_minutes: 20,
+        close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
+        t3_apply: Default::default(),
+        global_proxy: GlobalProxySettings {
+            proxy_url: String::new(),
+            no_proxy: String::new(),
+        },
+        saved_proxies: Vec::new(),
+        default_oauth_client_id: None,
+        default_oauth_client_secret: None,
+        web_server: WebServerConfig {
+            auto_start: false,
+            allow_lan: false,
+            bind_host: "127.0.0.1".to_string(),
+            port: 0,
+            require_auth: true,
+        },
+    };
+    save_settings(&data_dir, &settings).unwrap();
+
+    let service = AppService::new(Some(data_dir.clone())).with_cli_home(cli_home.clone());
+    service
+        .apply_import(
+            r#"[
+                {"type":"antigravity","email":"dormant@example.com","refresh_token":"1//0example-dormant"},
+                {"type":"antigravity","email":"recent@example.com","refresh_token":"1//0example-recent"},
+                {"type":"antigravity","email":"expired@example.com","refresh_token":"1//0example-expired","status":"expired"}
+            ]"#,
+            None,
+            DedupeStrategy::Merge,
+        )
+        .await
+        .unwrap();
+
+    let old_ts = (chrono::Utc::now() - chrono::Duration::days(45)).to_rfc3339();
+    let recent_ts = chrono::Utc::now().to_rfc3339();
+    let mut pool = t3_antigravity_manager_lib::store::load_pool(&data_dir).unwrap();
+    for acc in &mut pool.accounts {
+        match acc.email.as_str() {
+            "dormant@example.com" => {
+                acc.created_at = old_ts.clone();
+                acc.oauth.refreshed_at = Some(old_ts.clone());
+            }
+            "recent@example.com" => {
+                acc.created_at = recent_ts.clone();
+                acc.oauth.refreshed_at = Some(recent_ts.clone());
+            }
+            "expired@example.com" => {
+                acc.created_at = old_ts.clone();
+                acc.oauth.refreshed_at = Some(old_ts.clone());
+            }
+            _ => {}
+        }
+    }
+    t3_antigravity_manager_lib::store::save_pool(&data_dir, &pool).unwrap();
+
+    let dormant_id = pool
+        .accounts
+        .iter()
+        .find(|a| a.email == "dormant@example.com")
+        .unwrap()
+        .id
+        .clone();
+    service
+        .sync_account_to_t3(SyncT3Request {
+            account_id: dormant_id.clone(),
+            instance_id: Some("antigravity-dormant".into()),
+            display_name: "Dormant".into(),
+            accent_color: "#10B981".into(),
+            enabled: true,
+            sync_cache: true,
+            hidden_models: None,
+        })
+        .await
+        .unwrap();
+    service
+        .set_account_as_cli_default(&dormant_id, None)
+        .await
+        .unwrap();
+
+    let dash_before = service.get_dashboard().await.unwrap();
+    let dormant_before = dash_before
+        .accounts
+        .iter()
+        .find(|a| a.id == dormant_id)
+        .unwrap();
+    assert!(dormant_before.needs_token_keep_alive);
+    assert!(dormant_before.token_idle_days.unwrap() >= 45);
+    let recent_before = dash_before
+        .accounts
+        .iter()
+        .find(|a| a.email == "recent@example.com")
+        .unwrap();
+    assert!(!recent_before.needs_token_keep_alive);
+    let expired_before = dash_before
+        .accounts
+        .iter()
+        .find(|a| a.email == "expired@example.com")
+        .unwrap();
+    assert!(!expired_before.needs_token_keep_alive);
+
+    let mut events = service.subscribe_events();
+    let started = service
+        .start_quota_refresh(Vec::new(), QuotaJobScope::KeepAlive)
+        .await
+        .unwrap();
+    assert!(started.started);
+    assert_eq!(started.job.total, 1);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let HubEvent::QuotaCompleted(done) = ev {
+            assert_eq!(done.scope, QuotaJobScope::KeepAlive);
+            assert_eq!(done.result.succeeded, 1);
+            assert_eq!(done.result.failed, 0);
+            break;
+        }
+    }
+
+    let log = fs::read_to_string(data_dir.join("keepalive-usage.log")).unwrap();
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["dormant@example.com"]);
+
+    let dash_after = service.get_dashboard().await.unwrap();
+    let dormant_after = dash_after
+        .accounts
+        .iter()
+        .find(|a| a.id == dormant_id)
+        .unwrap();
+    assert!(!dormant_after.needs_token_keep_alive);
+    assert_eq!(dormant_after.token_idle_days, Some(0));
+
+    // Refreshed AT from keep-alive must propagate automatically to T3 sandbox and CLI default.
+    let t3_tok: Value = serde_json::from_slice(
+        &fs::read(
+            t3_antigravity_manager_lib::t3_sync::t3_sandbox_dir(&t3_dir, "antigravity-dormant")
+                .join("antigravity-acp/antigravity-oauth-token"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(t3_tok["token"]["access_token"], "ya29.example-refreshed-keepalive");
+
+    let cli_tok: Value = serde_json::from_slice(
+        &fs::read(
+            t3_antigravity_manager_lib::t3_sync::agy_cli_token_file_path(Some(&cli_home)).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cli_tok["token"]["access_token"], "ya29.example-refreshed-keepalive");
+}
+
+#[tokio::test]
+async fn single_account_refreshes_run_concurrently_without_losing_sandbox_leases() {
+    let QuotaFixture {
+        _temp,
+        data_dir,
+        settings,
+        service,
+        first,
+        slow,
+        ..
+    } = quota_fixture().await;
+
+    fs::write(
+        &settings.agy_binary_path,
+        r#"#!/bin/sh
+printf '%s\n' "$1" >> ../../agy-calls
+case "$1" in
+  usage)
+    if /usr/bin/grep -q 'slow@example.com' usage-home/.gemini/antigravity-cli/antigravity-oauth-token; then
+      attempt=0
+      while [ ! -f ../../release-slow ] && [ "$attempt" -lt 100 ]; do
+        /bin/sleep 0.05
+        attempt=$((attempt + 1))
+      done
+      echo '401 UNAUTHENTICATED' >&2
+      exit 1
+    fi
+    echo '{"status":"SUCCESS","command":{"data":{"tier":"pro","groups":[{"name":"Gemini","buckets":[]}]}}}'
+    ;;
+  models)
+    printf 'gemini-example\tGemini Example\n'
+    ;;
+  -p)
+    printf 'warning: transient cli notice\n{"status":"SUCCESS","response":"OK\\n"}\n'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&settings.agy_binary_path, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut events = service.subscribe_events();
+
+    let slow_service = service.clone();
+    let slow_id = slow.clone();
+    let slow_handle = tokio::spawn(async move { slow_service.refresh_single_quota(&slow_id).await });
+
+    // Wait until slow holds its sandbox lease and reports Usage progress in dashboard state.
+    let mut slow_active = false;
+    for _ in 0..250 {
+        let dash = service.get_dashboard().await.unwrap();
+        if dash.active_single_quotas.get(&slow) == Some(&QuotaAccountProgressStatus::Usage) {
+            slow_active = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(slow_active, "slow refresh never entered active_single_quotas Usage state");
+
+    // Same-account concurrent refresh or probe rejects immediately without queuing behind slow.
+    let dup_err = service.refresh_single_quota(&slow).await.unwrap_err();
+    assert!(
+        dup_err.contains("该账号正在查额中，请稍候"),
+        "unexpected duplicate single quota error: {dup_err}"
+    );
+    let probe_busy_err = service
+        .probe_account_manual(&slow, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        probe_busy_err.contains("该账号正在查额中，请稍候"),
+        "unexpected concurrent probe error while quota active: {probe_busy_err}"
+    );
+
+    // Refreshing another single account succeeds immediately without waiting for slow.
+    let refreshed_first = service.refresh_single_quota(&first).await.unwrap();
+    assert!(refreshed_first.quota.is_some());
+
+    let mut saw_first_single_done = false;
+    for _ in 0..100 {
+        match tokio::time::timeout(Duration::from_secs(2), events.recv()).await {
+            Ok(Ok(HubEvent::QuotaProgress(payload)))
+                if payload.job_id == 0
+                    && payload.scope == QuotaJobScope::Single
+                    && payload.progress.account_id == first =>
+            {
+                if matches!(payload.progress.state, BatchRefreshState::Done { .. }) {
+                    saw_first_single_done = true;
+                    break;
+                }
+            }
+            Ok(Ok(HubEvent::QuotaProgress(payload)))
+                if payload.progress.account_id == slow =>
+            {
+                assert!(
+                    !matches!(
+                        payload.progress.state,
+                        BatchRefreshState::Done { .. } | BatchRefreshState::Error { .. }
+                    ),
+                    "slow should still be blocked while first completed"
+                );
+            }
+            Ok(Ok(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(saw_first_single_done, "missing Single Done event with job_id == 0 for first");
+
+    // Manual probe and batch quota refresh on another account run concurrently without clearing slow's lease.
+    let (_, first_probe) = service
+        .probe_account_manual(&first, Some("gemini-example".to_string()), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        first_probe.status,
+        AccountHealthStatus::Healthy,
+        "unexpected probe error: {} ({:?})",
+        first_probe.message,
+        first_probe.error_code
+    );
+    assert_eq!(first_probe.model, "gemini-example");
+
+    let batch = service
+        .start_quota_refresh(vec![first.clone()], QuotaJobScope::All)
+        .await
+        .unwrap();
+    assert!(batch.started);
+    assert!(batch.job.job_id >= 1);
+
+    let mut saw_batch_completed = false;
+    for _ in 0..100 {
+        match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+            Ok(Ok(HubEvent::QuotaCompleted(done))) if done.job_id == batch.job.job_id => {
+                saw_batch_completed = true;
+                break;
+            }
+            Ok(Ok(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(saw_batch_completed, "concurrent batch refresh did not complete while slow was blocked");
+
+    let mid_dash = service.get_dashboard().await.unwrap();
+    assert_eq!(
+        mid_dash.active_single_quotas.get(&slow),
+        Some(&QuotaAccountProgressStatus::Usage),
+        "batch quota job cleared active single-account lease on slow"
+    );
+
+    // Releasing slow finishes the task and drops its lease even on failure.
+    fs::write(data_dir.join("release-slow"), []).unwrap();
+    let slow_err = slow_handle.await.unwrap().unwrap_err();
+    assert!(!slow_err.is_empty());
+
+    let final_dash = service.get_dashboard().await.unwrap();
+    assert!(final_dash.active_single_quotas.is_empty());
+    assert!(final_dash.active_single_probes.is_empty());
+
+    let (_, slow_probe_after_release) = service
+        .probe_account_manual(&slow, Some("gemini-example".to_string()), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        slow_probe_after_release.status,
+        AccountHealthStatus::Healthy,
+        "unexpected post-release probe error: {} ({:?})",
+        slow_probe_after_release.message,
+        slow_probe_after_release.error_code
+    );
 }

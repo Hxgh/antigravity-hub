@@ -29,6 +29,7 @@ import {
 } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { interpolate, useI18n } from "../lib/i18n";
+import { DEFAULT_TOGGLE_SHORTCUT, formatShortcutReadable } from "../lib/shortcut";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import {
@@ -42,6 +43,7 @@ import { Notice } from "./ui/notice";
 import { Switch } from "./ui/switch";
 import { ConfirmModal } from "./ConfirmModal";
 import { SettingGroup, SettingHeader, SettingRow } from "./SettingPrimitives";
+import { ShortcutField } from "./settings/ShortcutField";
 import {
   AuthorizedDevicesSection,
   type RevealedDeviceKey,
@@ -146,6 +148,14 @@ export function SettingsModal({
   const savedAutoRefreshInterval = savedSettings.autoRefreshIntervalMinutes ?? 15;
   const [autoRefreshInterval, setAutoRefreshInterval] = useState(String(savedAutoRefreshInterval));
   const [closeToTray, setCloseToTray] = useState(settings.closeToTray);
+  const initialToggleShortcut =
+    settings.toggleShortcut === undefined
+      ? DEFAULT_TOGGLE_SHORTCUT
+      : (settings.toggleShortcut ?? "");
+  const initialAutoResolveShortcut = settings.autoResolveShortcutConflict ?? true;
+  const [toggleShortcut, setToggleShortcut] = useState(initialToggleShortcut);
+  const [autoResolveShortcut, setAutoResolveShortcut] = useState(initialAutoResolveShortcut);
+  const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
   const [proxyUrl, setProxyUrl] = useState(settings.globalProxy.proxyUrl);
   const [t3ApplyLimit, setT3ApplyLimit] = useState(String(settings.t3Apply.limit));
   const [t3ApplyStrategy, setT3ApplyStrategy] = useState(settings.t3Apply.strategy);
@@ -223,12 +233,26 @@ export function SettingsModal({
   );
   const webSettingsChanged = wsAutoStart !== ws.autoStart || webBindChanged;
 
+  const savedToggleShortcut =
+    savedSettings.toggleShortcut === undefined
+      ? DEFAULT_TOGGLE_SHORTCUT
+      : (savedSettings.toggleShortcut ?? "");
+  const savedAutoResolveShortcut = savedSettings.autoResolveShortcutConflict ?? true;
+
   const appChanges = {
     autoRefreshOnEnter: autoRefreshOnEnter === savedSettings.autoRefreshOnEnter ? undefined : autoRefreshOnEnter,
     autoRefreshIntervalMinutes: validAutoRefreshInterval && parsedAutoRefreshInterval !== savedAutoRefreshInterval
       ? parsedAutoRefreshInterval
       : undefined,
     closeToTray: closeToTray === savedSettings.closeToTray ? undefined : closeToTray,
+    toggleShortcut:
+      isDesktop && toggleShortcut.trim() !== savedToggleShortcut
+        ? toggleShortcut.trim()
+        : undefined,
+    autoResolveShortcutConflict:
+      isDesktop && autoResolveShortcut !== savedAutoResolveShortcut
+        ? autoResolveShortcut
+        : undefined,
     quotaConcurrency:
       validConcurrency && parsedConcurrency !== savedQuotaConcurrency
         ? parsedConcurrency
@@ -423,18 +447,34 @@ export function SettingsModal({
     setError(null);
     setBusyAction("save");
     let savedAppSettings = false;
+    let toastMessage = t.toasts.settingsSaved;
     try {
       if (appSettingsChanged) {
         const nextSettings = await updateSettings(appChanges);
         setSavedSettings(nextSettings);
         setProxyUrl(nextSettings.globalProxy.proxyUrl);
+        setToggleShortcut(
+          nextSettings.toggleShortcut === undefined
+            ? DEFAULT_TOGGLE_SHORTCUT
+            : (nextSettings.toggleShortcut ?? "")
+        );
+        setAutoResolveShortcut(nextSettings.autoResolveShortcutConflict ?? true);
+        if (
+          appChanges.toggleShortcut &&
+          nextSettings.toggleShortcut &&
+          nextSettings.toggleShortcut !== appChanges.toggleShortcut
+        ) {
+          toastMessage = interpolate(t.toasts.shortcutAutoResolved, {
+            shortcut: formatShortcutReadable(nextSettings.toggleShortcut),
+          });
+        }
         savedAppSettings = true;
       }
 
       if (webSettingsChanged) {
         setWs(await saveWebConfig());
       }
-      onSaved(t.toasts.settingsSaved);
+      onSaved(toastMessage);
       onClose();
     } catch (err) {
       if (savedAppSettings) onUpdated();
@@ -624,11 +664,16 @@ export function SettingsModal({
     <>
     <Dialog
       open
-      onOpenChange={(open) => !open && !pendingConfirm && !busyAction && onClose()}
+      onOpenChange={(open) =>
+        !open && !pendingConfirm && !busyAction && !isRecordingShortcut && onClose()
+      }
     >
       <DialogContent
         ref={dialogContentRef}
         hideClose
+        onEscapeKeyDown={(event) => {
+          if (isRecordingShortcut) event.preventDefault();
+        }}
         className="h-[min(600px,calc(100dvh-2rem))] max-h-none w-[min(820px,calc(100vw-2rem))] max-w-none overflow-hidden"
       >
         <form onSubmit={handleSaveAll} aria-busy={Boolean(busyAction)} className="flex h-full min-h-0 flex-col">
@@ -780,6 +825,36 @@ export function SettingsModal({
                         <option value="quit">{t.modals.closeBehaviorQuit}</option>
                       </Select>
                     </SettingRow>
+
+                    <SettingRow
+                      title={t.modals.toggleShortcutLabel}
+                      description={t.modals.toggleShortcutHint}
+                      stack
+                    >
+                      <ShortcutField
+                        value={toggleShortcut}
+                        autoResolve={autoResolveShortcut}
+                        disabled={Boolean(busyAction)}
+                        isDesktop={isDesktop}
+                        onChange={setToggleShortcut}
+                        onRecordingChange={setIsRecordingShortcut}
+                      />
+                    </SettingRow>
+
+                    {isDesktop && (
+                      <SettingRow
+                        title={t.modals.shortcutAutoResolveLabel}
+                        description={t.modals.shortcutAutoResolveHint}
+                        titleControl={
+                          <Switch
+                            checked={autoResolveShortcut}
+                            disabled={Boolean(busyAction)}
+                            aria-label={t.modals.shortcutAutoResolveLabel}
+                            onCheckedChange={setAutoResolveShortcut}
+                          />
+                        }
+                      />
+                    )}
 
                     <SettingRow
                       title={t.modals.autoRefreshOnEnter}

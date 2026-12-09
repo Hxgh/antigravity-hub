@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
     AccountHealthStatus, AccountProxyConfig, AccountTier, DedupeStrategy, EnvironmentStatus,
-    GlobalProxySettings, HubEvent, ProbeJobSnapshot, PublicAccount, PublicAppSettings,
-    QuotaJobSnapshot, T3ApplySettings, WebServerConfig, WebServerStatus,
+    GlobalProxySettings, HubEvent, ProbeAccountProgressStatus, ProbeJobSnapshot, PublicAccount,
+    PublicAppSettings, QuotaAccountProgressStatus, QuotaJobSnapshot, T3ApplySettings,
+    WebServerConfig, WebServerStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +115,10 @@ pub struct DashboardSnapshot {
     pub quota_job: Option<QuotaJobSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_job: Option<ProbeJobSnapshot>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub active_single_quotas: HashMap<String, QuotaAccountProgressStatus>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub active_single_probes: HashMap<String, ProbeAccountProgressStatus>,
     #[serde(default)]
     pub common_probe_model: String,
 }
@@ -161,6 +167,8 @@ pub struct UpdateSettingsInput {
     pub auto_refresh_on_enter: Option<bool>,
     pub auto_refresh_interval_minutes: Option<u64>,
     pub close_to_tray: Option<bool>,
+    pub toggle_shortcut: Option<String>,
+    pub auto_resolve_shortcut_conflict: Option<bool>,
     pub t3_apply: Option<T3ApplySettings>,
     pub global_proxy: Option<GlobalProxySettings>,
     pub saved_proxies: Option<Vec<String>>,

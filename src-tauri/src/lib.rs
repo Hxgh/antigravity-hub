@@ -9,6 +9,7 @@ pub mod models;
 pub mod proxy;
 pub mod sandbox;
 pub mod services;
+pub mod shortcuts;
 pub mod store;
 mod t3_apply;
 pub mod t3_sync;
@@ -21,7 +22,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use services::AppService;
+use shortcuts::ShortcutRuntimeState;
 use tauri::{Manager, RunEvent, WindowEvent};
+use tauri_plugin_global_shortcut::ShortcutState;
 use tray::DesktopRuntimeState;
 use window_state::{
     acquire_single_desktop_instance, restore_window_state, spawn_single_instance_focus_loop,
@@ -102,8 +105,21 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        let shortcut_runtime = app.state::<ShortcutRuntimeState>();
+                        if shortcut_runtime.should_trigger_now() {
+                            tray::toggle_main_window(app);
+                        }
+                    }
+                })
+                .build(),
+        )
         .manage(service)
         .manage(runtime_state)
+        .manage(ShortcutRuntimeState::default())
         .setup(move |app| {
             let _ = tray::setup_tray(app.handle(), initial_close_to_tray);
 
@@ -136,9 +152,16 @@ pub fn run() {
                     .map(|asset| (asset.bytes.to_vec(), asset.mime_type))
             });
             let svc = setup_service.clone();
+            let shortcut_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 svc.set_asset_resolver(resolver).await;
                 if let Ok((_, settings, _)) = svc.load_state().await {
+                    let _ = shortcuts::apply_toggle_shortcut_from_settings(
+                        &shortcut_app,
+                        &svc,
+                        &settings,
+                    )
+                    .await;
                     if settings.web_server.auto_start {
                         let _ = http_bridge::start_embedded_web_server(
                             svc,
@@ -216,6 +239,10 @@ pub fn run() {
             commands::issue_web_pairing,
             commands::revoke_web_device,
             commands::revoke_all_web_devices,
+            commands::get_toggle_shortcut_status,
+            commands::check_toggle_shortcut,
+            commands::resolve_toggle_shortcut,
+            commands::set_toggle_shortcut_paused,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

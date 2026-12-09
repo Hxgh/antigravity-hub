@@ -75,7 +75,7 @@ export function ConfirmModal({
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle
               aria-hidden="true"
-              className={`h-4 w-4 ${danger ? "text-destructive" : "text-amber-500"}`}
+              className={`h-4 w-4 ${danger ? "text-destructive" : "text-status-warning"}`}
             />
             {title}
           </DialogTitle>

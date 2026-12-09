@@ -20,8 +20,8 @@ import type {
   DashboardSnapshot,
   HubEvent,
   OfficialLoginCompleteResult,
+  ProbeAccountProgressStatus,
   ProbeJobSnapshot,
-  ProbeResult,
   PublicAccount,
   QuotaJobScope,
   QuotaJobSnapshot,
@@ -36,6 +36,8 @@ import {
   getProbeBatchStatus,
   getQuotaRefreshStatus,
   isTauriRuntime,
+  probeAccountManual,
+  refreshSingleQuota,
   removeFromT3,
   restoreWebAuth,
   setAccountAsCliDefault,
@@ -74,6 +76,7 @@ import { WebAuthGate } from "./components/WebAuthGate";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
 import { Checkbox } from "./components/ui/checkbox";
+import { Notice } from "./components/ui/notice";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -94,8 +97,10 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip";
 import { countAccountStatuses, filterAccounts } from "./lib/account-filters";
 import {
+  clearTerminalQuotaStatus,
+  isQuotaStatusActive,
+  mergeConcurrentQuotaStatuses,
   mergeProbeStatuses,
-  mergeQuotaStatuses,
   summarizeProbeProgress,
   summarizeQuotaProgress,
 } from "./lib/batch-progress";
@@ -121,7 +126,7 @@ import { cn } from "./lib/utils";
 import { maskUrlCredentials } from "./lib/format";
 
 type FilterStatus = "all" | "available" | "issues" | "disabled";
-type QuotaRefreshScope = "single" | "selected" | "all" | "enter";
+type QuotaRefreshScope = QuotaJobScope;
 
 type PendingConfirm =
   | { kind: "delete_single"; account: PublicAccount }
@@ -181,18 +186,26 @@ export function App() {
   } | null>(null);
   const [probeJob, setProbeJob] = useState<ProbeJobSnapshot | null>(null);
   const [probeElapsedClock, setProbeElapsedClock] = useState<ToastElapsedClock | null>(null);
+  const [singleProbeStatuses, setSingleProbeStatuses] = useState<
+    Record<string, ProbeAccountProgressStatus>
+  >({});
+  const [manualProbeErrors, setManualProbeErrors] = useState<Record<string, string | null>>({});
+  const [batchActionBusy, setBatchActionBusy] = useState(false);
+  const [quotaRevision, setQuotaRevision] = useState(0);
   const activeJobIdRef = useRef<number | null>(null);
   const initiatedJobIdRef = useRef<number | null>(null);
   const quotaStartPendingRef = useRef(false);
+  const singleQuotaPendingRef = useRef<Set<string>>(new Set());
+  const singleProbePendingRef = useRef<Set<string>>(new Set());
   const activeProbeJobIdRef = useRef<number | null>(null);
   const initiatedProbeJobIdRef = useRef<number | null>(null);
   const probeStartPendingRef = useRef(false);
-  const quotaFeedbackTimerRef = useRef<number | undefined>(undefined);
+  const quotaFeedbackTimersRef = useRef<Map<string, number>>(new Map());
   const jobWatchdogTimerRef = useRef<number | undefined>(undefined);
   const stateSyncTimerRef = useRef<number | undefined>(undefined);
   const latestMessagesRef = useRef(t);
   latestMessagesRef.current = t;
-  const quotaRunning = quotaScope !== null;
+  const quotaRunning = quotaScope !== null && quotaScope !== "single";
   const probeRunning = Boolean(probeJob?.running);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -205,6 +218,10 @@ export function App() {
   const [accountModal, setAccountModal] = useState<{
     section: "base" | "t3";
     account: PublicAccount;
+  } | null>(null);
+  const [accountReloginSeq, setAccountReloginSeq] = useState<{
+    accountId: string;
+    seq: number;
   } | null>(null);
   const [reloginAccount, setReloginAccount] = useState<PublicAccount | null>(null);
   const [probeAccount, setProbeAccount] = useState<PublicAccount | null>(null);
@@ -261,25 +278,57 @@ export function App() {
     };
   }, []);
 
-  const applyQuotaJobSnapshot = useCallback((job: QuotaJobSnapshot | null | undefined) => {
-    if (!job || !job.running) return;
-    const sameJob = activeJobIdRef.current === job.jobId;
-    window.clearTimeout(quotaFeedbackTimerRef.current);
-    activeJobIdRef.current = job.jobId;
-    setQuotaScope(job.scope ?? "all");
-    setQuotaStatuses((prev) => (sameJob ? mergeQuotaStatuses(prev, job.statuses) : job.statuses));
-    setQuotaElapsedClock((prev) => syncElapsedClock(prev, job.elapsedMs, sameJob));
-    setBatchProgress((prev) =>
-      sameJob && prev && prev.current > job.current
-        ? prev
-        : {
-            current: job.current,
-            total: job.total,
-            accountId: job.activeAccountId ?? undefined,
-            phase: job.activePhase ?? undefined,
-          }
-    );
+  const clearQuotaFeedbackTimer = useCallback((accountId: string) => {
+    const timer = quotaFeedbackTimersRef.current.get(accountId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      quotaFeedbackTimersRef.current.delete(accountId);
+    }
   }, []);
+
+  const clearAllQuotaFeedbackTimers = useCallback(() => {
+    for (const timer of quotaFeedbackTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    quotaFeedbackTimersRef.current.clear();
+  }, []);
+
+  const scheduleClearQuotaFeedback = useCallback(
+    (accountId: string) => {
+      clearQuotaFeedbackTimer(accountId);
+      const timer = window.setTimeout(() => {
+        quotaFeedbackTimersRef.current.delete(accountId);
+        setQuotaStatuses((prev) => clearTerminalQuotaStatus(prev, accountId));
+      }, 12_000);
+      quotaFeedbackTimersRef.current.set(accountId, timer);
+    },
+    [clearQuotaFeedbackTimer]
+  );
+
+  const applyQuotaJobSnapshot = useCallback(
+    (job: QuotaJobSnapshot | null | undefined) => {
+      if (!job || !job.running || job.scope === "single") return;
+      const sameJob = activeJobIdRef.current === job.jobId;
+      for (const accountId of Object.keys(job.statuses)) {
+        clearQuotaFeedbackTimer(accountId);
+      }
+      activeJobIdRef.current = job.jobId;
+      setQuotaScope(job.scope ?? "all");
+      setQuotaStatuses((prev) => mergeConcurrentQuotaStatuses(prev, job.statuses, sameJob));
+      setQuotaElapsedClock((prev) => syncElapsedClock(prev, job.elapsedMs, sameJob));
+      setBatchProgress((prev) =>
+        sameJob && prev && prev.current > job.current
+          ? prev
+          : {
+              current: job.current,
+              total: job.total,
+              accountId: job.activeAccountId ?? undefined,
+              phase: job.activePhase ?? undefined,
+            }
+      );
+    },
+    [clearQuotaFeedbackTimer]
+  );
 
   const applyProbeJobSnapshot = useCallback((job: ProbeJobSnapshot | null | undefined) => {
     if (!job || !job.running) return;
@@ -307,15 +356,53 @@ export function App() {
       const data = await getDashboard();
       if (request !== dashboardRequestRef.current) return;
       setSnapshot(data);
-      if (data.quotaJob?.running) {
+      const batchQuotaActive = Boolean(data.quotaJob?.running && data.quotaJob.scope !== "single");
+      if (batchQuotaActive) {
         applyQuotaJobSnapshot(data.quotaJob);
       } else if (activeJobIdRef.current !== null) {
         activeJobIdRef.current = null;
         setQuotaScope(null);
         setBatchProgress(null);
         setQuotaElapsedClock(null);
-        setQuotaStatuses({});
       }
+      const batchActiveStatuses = batchQuotaActive ? (data.quotaJob?.statuses ?? {}) : {};
+      const nextSingleQuotas: Partial<Record<string, QuotaRefreshStatus>> = {
+        ...(data.activeSingleQuotas ?? {}),
+      };
+      for (const pendingId of singleQuotaPendingRef.current) {
+        if (!nextSingleQuotas[pendingId]) {
+          nextSingleQuotas[pendingId] = "usage";
+        }
+      }
+      setQuotaStatuses((prev) => {
+        const next: Partial<Record<string, QuotaRefreshStatus>> = {};
+        for (const [accId, st] of Object.entries(prev)) {
+          if (!st) continue;
+          if (
+            !isQuotaStatusActive(st) ||
+            accId in batchActiveStatuses ||
+            accId in nextSingleQuotas
+          ) {
+            next[accId] = st;
+          }
+        }
+        for (const [accId, st] of Object.entries(nextSingleQuotas)) {
+          if (st) {
+            clearQuotaFeedbackTimer(accId);
+            next[accId] = st;
+          }
+        }
+        return next;
+      });
+      const nextSingleProbes: Record<string, ProbeAccountProgressStatus> = {
+        ...(data.activeSingleProbes ?? {}),
+      };
+      for (const pendingId of singleProbePendingRef.current) {
+        if (!nextSingleProbes[pendingId]) {
+          nextSingleProbes[pendingId] = "probing";
+        }
+      }
+      setSingleProbeStatuses(nextSingleProbes);
       if (data.probeJob?.running) {
         applyProbeJobSnapshot(data.probeJob);
       } else if (activeProbeJobIdRef.current !== null) {
@@ -323,7 +410,7 @@ export function App() {
         setProbeJob(null);
         setProbeElapsedClock(null);
       }
-      if (!data.quotaJob?.running && !data.probeJob?.running) {
+      if (!batchQuotaActive && !data.probeJob?.running) {
         window.clearTimeout(jobWatchdogTimerRef.current);
       }
     } catch (e) {
@@ -333,7 +420,7 @@ export function App() {
     } finally {
       if (request === dashboardRequestRef.current) setLoading(false);
     }
-  }, [applyProbeJobSnapshot, applyQuotaJobSnapshot]);
+  }, [applyProbeJobSnapshot, applyQuotaJobSnapshot, clearQuotaFeedbackTimer]);
 
   const hasSnapshot = snapshot !== null;
   useEffect(() => {
@@ -343,14 +430,19 @@ export function App() {
   }, [hasSnapshot, loadError, showToast, t.toasts.dashboardReloadFailed]);
 
   const runQuotaRefresh = useCallback(async (ids: string[], scope: QuotaRefreshScope) => {
-    const onEnter = scope === "enter";
-    if (quotaStartPendingRef.current || activeJobIdRef.current !== null || (!onEnter && ids.length === 0)) {
+    const allowsEmpty = scope === "enter" || scope === "keep_alive";
+    if (quotaStartPendingRef.current || activeJobIdRef.current !== null || (!allowsEmpty && ids.length === 0)) {
       return;
     }
     quotaStartPendingRef.current = true;
     try {
       const res = await startQuotaRefresh(ids, scope as QuotaJobScope);
-      if (!res.started && !res.attached) return;
+      if (!res.started && !res.attached) {
+        if (scope !== "enter" && ids.length > 0) {
+          showToast(latestMessagesRef.current.toasts.quotaAlreadyRefreshing);
+        }
+        return;
+      }
       if (res.started) {
         initiatedJobIdRef.current = res.job.jobId;
       }
@@ -360,7 +452,7 @@ export function App() {
         void reloadDashboard();
       }
     } catch (error) {
-      if (!onEnter) {
+      if (scope !== "enter") {
         showToast(error instanceof Error ? error.message : String(error), "error");
       }
     } finally {
@@ -402,10 +494,12 @@ export function App() {
     initiatedJobIdRef.current = null;
     activeProbeJobIdRef.current = null;
     initiatedProbeJobIdRef.current = null;
-    window.clearTimeout(quotaFeedbackTimerRef.current);
+    singleQuotaPendingRef.current.clear();
+    singleProbePendingRef.current.clear();
+    clearAllQuotaFeedbackTimers();
     window.clearTimeout(jobWatchdogTimerRef.current);
     window.clearTimeout(stateSyncTimerRef.current);
-  }, []);
+  }, [clearAllQuotaFeedbackTimers]);
 
   useEffect(() => {
     if (!isDesktop && !authState.authenticated) return;
@@ -474,19 +568,47 @@ export function App() {
       }
       if (event.type === "quota_progress") {
         const progress = event.data;
+        if (progress.scope === "single") {
+          if (progress.status === "running") {
+            clearQuotaFeedbackTimer(progress.accountId);
+            setQuotaStatuses((prev) => ({
+              ...prev,
+              [progress.accountId]: progress.phase,
+            }));
+          } else if (progress.status === "done" || progress.status === "error") {
+            setQuotaStatuses((prev) => ({
+              ...prev,
+              [progress.accountId]: progress.status,
+            }));
+            scheduleClearQuotaFeedback(progress.accountId);
+            setQuotaRevision((v) => v + 1);
+            if (progress.account) {
+              const update = progress.account;
+              setSnapshot((prev) =>
+                prev && {
+                  ...prev,
+                  accounts: prev.accounts.map((item) =>
+                    item.id === progress.accountId ? { ...item, ...update } : item
+                  ),
+                }
+              );
+            }
+          }
+          return;
+        }
         const isNewJob = activeJobIdRef.current !== progress.jobId;
         activeJobIdRef.current = progress.jobId;
-        window.clearTimeout(quotaFeedbackTimerRef.current);
+        clearQuotaFeedbackTimer(progress.accountId);
         setQuotaScope(progress.scope);
         setQuotaElapsedClock((prev) => syncElapsedClock(prev, progress.elapsedMs, !isNewJob));
         if (progress.status === "queued") {
           setQuotaStatuses((prev) => ({
-            ...(isNewJob ? {} : prev),
+            ...prev,
             [progress.accountId]: "queued",
           }));
         } else if (progress.status === "running") {
           setQuotaStatuses((prev) => ({
-            ...(isNewJob ? {} : prev),
+            ...prev,
             [progress.accountId]: progress.phase,
           }));
           setBatchProgress({
@@ -497,7 +619,7 @@ export function App() {
           });
         } else {
           setQuotaStatuses((prev) => ({
-            ...(isNewJob ? {} : prev),
+            ...prev,
             [progress.accountId]: progress.status,
           }));
           setBatchProgress({ current: progress.current, total: progress.total });
@@ -529,11 +651,13 @@ export function App() {
             }
             return next;
           });
+          for (const id of outcomes.keys()) {
+            scheduleClearQuotaFeedback(id);
+          }
           setQuotaScope(null);
           setBatchProgress(null);
           setQuotaElapsedClock(null);
-          window.clearTimeout(quotaFeedbackTimerRef.current);
-          quotaFeedbackTimerRef.current = window.setTimeout(() => setQuotaStatuses({}), 12_000);
+          setQuotaRevision((v) => v + 1);
         }
         if (initiatedJobIdRef.current === jobId) {
           initiatedJobIdRef.current = null;
@@ -542,9 +666,11 @@ export function App() {
             const item = result.results[0];
             if (item?.success) showToast(messages.toasts.quotaUpdated);
             else showToast(item ? messages.quotaRefresh.error : messages.quotaRefresh.incomplete, "error");
-          } else if (scope !== "enter") {
+          } else if (scope !== "enter" && result.total > 0) {
+            const template =
+              scope === "keep_alive" ? messages.toasts.keepAliveDone : messages.toasts.batchDone;
             showToast(
-              interpolate(messages.toasts.batchDone, {
+              interpolate(template, {
                 succeeded: result.succeeded,
                 failed: result.failed,
               }),
@@ -562,8 +688,17 @@ export function App() {
         setQuotaScope(null);
         setBatchProgress(null);
         setQuotaElapsedClock(null);
-        window.clearTimeout(quotaFeedbackTimerRef.current);
-        quotaFeedbackTimerRef.current = window.setTimeout(() => setQuotaStatuses({}), 12_000);
+        setQuotaStatuses((prev) => {
+          const next = { ...prev };
+          for (const [id, st] of Object.entries(next)) {
+            if (st && isQuotaStatusActive(st) && !singleQuotaPendingRef.current.has(id)) {
+              delete next[id];
+            } else if (st && !isQuotaStatusActive(st)) {
+              scheduleClearQuotaFeedback(id);
+            }
+          }
+          return next;
+        });
         if (initiatedJobIdRef.current === event.data.jobId) {
           initiatedJobIdRef.current = null;
           showToast(event.data.error, "error");
@@ -579,6 +714,30 @@ export function App() {
       }
       if (event.type === "probe_progress") {
         const progress = event.data;
+        if (progress.jobId === 0) {
+          setSingleProbeStatuses((prev) => {
+            if (progress.status === "probing" || progress.status === "queued") {
+              return { ...prev, [progress.accountId]: progress.status };
+            }
+            if (!(progress.accountId in prev)) return prev;
+            const next = { ...prev };
+            delete next[progress.accountId];
+            return next;
+          });
+          if (progress.account) {
+            const updated = progress.account;
+            setSnapshot((prev) =>
+              prev && {
+                ...prev,
+                accounts: prev.accounts.map((item) =>
+                  item.id === updated.id ? updated : item
+                ),
+              }
+            );
+            setProbeAccount((prev) => (prev && prev.id === updated.id ? updated : prev));
+          }
+          return;
+        }
         const isNewJob = activeProbeJobIdRef.current !== progress.jobId;
         activeProbeJobIdRef.current = progress.jobId;
         setProbeElapsedClock((prev) => syncElapsedClock(prev, progress.elapsedMs, !isNewJob));
@@ -607,6 +766,7 @@ export function App() {
               ),
             }
           );
+          setProbeAccount((prev) => (prev && prev.id === updated.id ? updated : prev));
         }
         armWebJobWatchdog();
         return;
@@ -663,7 +823,16 @@ export function App() {
       window.clearTimeout(jobWatchdogTimerRef.current);
       window.clearTimeout(stateSyncTimerRef.current);
     };
-  }, [isDesktop, authState.authenticated, applyProbeJobSnapshot, applyQuotaJobSnapshot, reloadDashboard, showToast]);
+  }, [
+    isDesktop,
+    authState.authenticated,
+    applyProbeJobSnapshot,
+    applyQuotaJobSnapshot,
+    clearQuotaFeedbackTimer,
+    reloadDashboard,
+    scheduleClearQuotaFeedback,
+    showToast,
+  ]);
 
   useEffect(() => {
     if (isDesktop) {
@@ -714,7 +883,9 @@ export function App() {
       activeProbeJobIdRef.current = null;
       initiatedProbeJobIdRef.current = null;
       probeStartPendingRef.current = false;
-      window.clearTimeout(quotaFeedbackTimerRef.current);
+      singleQuotaPendingRef.current.clear();
+      singleProbePendingRef.current.clear();
+      clearAllQuotaFeedbackTimers();
       window.clearTimeout(jobWatchdogTimerRef.current);
       window.clearTimeout(stateSyncTimerRef.current);
       setQuotaScope(null);
@@ -723,13 +894,15 @@ export function App() {
       setBatchProgress(null);
       setProbeJob(null);
       setProbeElapsedClock(null);
+      setSingleProbeStatuses({});
+      setManualProbeErrors({});
       setSnapshot(null);
       setShowT3Apply(false);
       setAuthState({ authenticated: false, requiresAuth: true });
     };
     window.addEventListener(WEB_UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(WEB_UNAUTHORIZED_EVENT, onUnauthorized);
-  }, [isDesktop]);
+  }, [clearAllQuotaFeedbackTimers, isDesktop]);
 
   useEffect(() => {
     if (!snapshot || didAutoRefreshRef.current || activeJobIdRef.current !== null) return;
@@ -908,9 +1081,63 @@ export function App() {
     searchInputRef.current?.focus();
   }
 
-  function handleRefreshSingle(id: string) {
-    if (busyByAccount[id]) return;
-    void runQuotaRefresh([id], "single");
+  async function handleRefreshSingle(id: string) {
+    const activeProbe = Boolean(
+      singleProbePendingRef.current.has(id) ||
+        singleProbeStatuses[id] === "probing" ||
+        (probeJob?.running &&
+          (probeJob.statuses[id] === "probing" || probeJob.statuses[id] === "queued"))
+    );
+    if (
+      busyByAccount[id] ||
+      activeProbe ||
+      singleQuotaPendingRef.current.has(id) ||
+      isQuotaStatusActive(quotaStatuses[id])
+    ) {
+      return;
+    }
+    singleQuotaPendingRef.current.add(id);
+    clearQuotaFeedbackTimer(id);
+    setQuotaStatuses((prev) => ({ ...prev, [id]: "usage" }));
+    try {
+      const updated = await refreshSingleQuota(id);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: prev.accounts.map((acc) => (acc.id === updated.id ? updated : acc)),
+            }
+          : prev
+      );
+      setQuotaStatuses((prev) => ({ ...prev, [id]: "done" }));
+      scheduleClearQuotaFeedback(id);
+      setQuotaRevision((v) => v + 1);
+      showToast(
+        interpolate(latestMessagesRef.current.toasts.quotaUpdatedAccount, {
+          email: updated.email,
+        })
+      );
+    } catch (error) {
+      const accEmail = snapshot?.accounts.find((acc) => acc.id === id)?.email;
+      setQuotaStatuses((prev) => ({ ...prev, [id]: "error" }));
+      scheduleClearQuotaFeedback(id);
+      setQuotaRevision((v) => v + 1);
+      void reloadDashboard();
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      const firstLine = rawMsg.split(/\r?\n/)[0]?.trim() || rawMsg;
+      const shortErr = firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine;
+      showToast(
+        accEmail
+          ? interpolate(latestMessagesRef.current.toasts.quotaFailedAccount, {
+              email: accEmail,
+              error: shortErr,
+            })
+          : shortErr,
+        "error"
+      );
+    } finally {
+      singleQuotaPendingRef.current.delete(id);
+    }
   }
 
   async function handleToggleT3(accountId: string, instanceId: string, enabled: boolean) {
@@ -959,7 +1186,8 @@ export function App() {
   }
 
   async function handleBatchDisabled(ids: string[], disabled: boolean) {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || batchActionBusy) return;
+    setBatchActionBusy(true);
     try {
       const res = await batchAccountAction(ids, disabled ? "disable" : "enable", false);
       const idSet = new Set(ids);
@@ -972,6 +1200,8 @@ export function App() {
       );
     } catch (e) {
       showToast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBatchActionBusy(false);
     }
   }
 
@@ -1006,6 +1236,10 @@ export function App() {
     setAccountModal((prev) =>
       prev && prev.account.id === updated.id ? { ...prev, account: updated } : prev
     );
+    setAccountReloginSeq((prev) => ({
+      accountId: updated.id,
+      seq: prev && prev.accountId === updated.id ? prev.seq + 1 : 1,
+    }));
     void reloadDashboard();
     let message = interpolate(t.toasts.reloginUpdated, { email: updated.email });
     if (result.t3Resynced) message += t.toasts.reloginT3SyncedSuffix;
@@ -1036,16 +1270,64 @@ export function App() {
     setPendingConfirm(null);
   }
 
-  function handleProbed(updated: PublicAccount, probe: ProbeResult) {
-    setProbeAccount(updated);
-    void reloadDashboard();
-    showToast(
-      interpolate(t.toasts.probeResult, {
-        ms: probe.latencyMs,
-        msg: probe.status === "healthy" ? probe.message : t.health[probe.status],
-      }),
-      probe.status === "healthy" ? "info" : "error"
-    );
+  async function handleRunSingleProbe(accountId: string, model: string, prompt: string) {
+    if (
+      singleProbePendingRef.current.has(accountId) ||
+      singleQuotaPendingRef.current.has(accountId) ||
+      isQuotaStatusActive(quotaStatuses[accountId]) ||
+      (probeJob?.running &&
+        (probeJob.statuses[accountId] === "probing" || probeJob.statuses[accountId] === "queued"))
+    ) {
+      return;
+    }
+    singleProbePendingRef.current.add(accountId);
+    setManualProbeErrors((prev) => ({ ...prev, [accountId]: null }));
+    setSingleProbeStatuses((prev) => ({ ...prev, [accountId]: "probing" }));
+    try {
+      const { account: updated, probe } = await probeAccountManual(accountId, model, prompt);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: prev.accounts.map((acc) => (acc.id === updated.id ? updated : acc)),
+            }
+          : prev
+      );
+      setProbeAccount((prev) => (prev && prev.id === updated.id ? updated : prev));
+      void reloadDashboard();
+      showToast(
+        interpolate(latestMessagesRef.current.toasts.probeResultAccount, {
+          email: updated.email,
+          ms: probe.latencyMs,
+          msg:
+            probe.status === "healthy"
+              ? probe.message
+              : latestMessagesRef.current.health[probe.status],
+        }),
+        probe.status === "healthy" ? "info" : "error"
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setManualProbeErrors((prev) => ({ ...prev, [accountId]: msg }));
+      const accEmail = snapshot?.accounts.find((acc) => acc.id === accountId)?.email;
+      showToast(
+        accEmail
+          ? interpolate(latestMessagesRef.current.toasts.probeFailedAccount, {
+              email: accEmail,
+              error: msg,
+            })
+          : msg,
+        "error"
+      );
+    } finally {
+      singleProbePendingRef.current.delete(accountId);
+      setSingleProbeStatuses((prev) => {
+        if (!(accountId in prev)) return prev;
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
+    }
   }
 
   async function handleWebUnlocked() {
@@ -1104,6 +1386,7 @@ export function App() {
     {
       id: "refresh",
       label: t.refreshSelected,
+      tooltip: quotaRunning ? t.quotaBatchRunningHint : t.refreshSelected,
       Icon: IconRefresh,
       busy: quotaScope === "selected",
       disabled: quotaRunning || selectedVisibleIds.length === 0,
@@ -1112,6 +1395,11 @@ export function App() {
     {
       id: "probe",
       label: t.batchProbe,
+      tooltip: probeRunning
+        ? t.probeBatchRunningHint
+        : !env.agyDetected
+          ? t.agyMissing
+          : t.batchProbe,
       Icon: Activity,
       busy: probeRunning,
       disabled: probeRunning || selectedActiveIds.length === 0 || !env.agyDetected,
@@ -1126,9 +1414,10 @@ export function App() {
           {
             id: "disable",
             label: t.disable,
+            tooltip: t.disable,
             Icon: PauseCircle,
-            busy: false,
-            disabled: false,
+            busy: batchActionBusy,
+            disabled: batchActionBusy,
             onSelect: () => void handleBatchDisabled(selectedActiveIds, true),
           },
         ]
@@ -1138,9 +1427,10 @@ export function App() {
           {
             id: "enable",
             label: t.enable,
+            tooltip: t.enable,
             Icon: RotateCcw,
-            busy: false,
-            disabled: false,
+            busy: batchActionBusy,
+            disabled: batchActionBusy,
             onSelect: () => void handleBatchDisabled(selectedDisabledIds, false),
           },
         ]
@@ -1148,6 +1438,7 @@ export function App() {
     {
       id: "export",
       label: t.exportSelected,
+      tooltip: t.exportSelected,
       Icon: Download,
       disabled: false,
       busy: false,
@@ -1156,6 +1447,7 @@ export function App() {
     {
       id: "delete",
       label: selectionHasLockedAccount ? t.modals.unlockToDelete : t.delete,
+      tooltip: selectionHasLockedAccount ? t.modals.unlockToDelete : t.delete,
       Icon: Trash2,
       busy: false,
       disabled: selectionHasLockedAccount,
@@ -1237,7 +1529,9 @@ export function App() {
   const topbarRefreshLabel = hasActiveFilter
     ? interpolate(t.refreshFiltered, { count: topbarRefreshIds.length })
     : t.refreshAll;
-  const t3ApplyLabel = quotaRunning ? t.t3Apply.blockedWhileRefreshing : t.t3Apply.title;
+  const topbarRefreshTooltip = quotaRunning ? t.quotaBatchRunningHint : topbarRefreshLabel;
+  const dormantKeepAliveCount = accounts.filter((account) => account.needsTokenKeepAlive).length;
+  const t3ApplyLabel = t.t3Apply.title;
 
   // Bottom StatusBar strictly shows global runtime environment info (filtering stays in the top bar).
   const cliTargetSummary = targetSummaries.find((item) => item.id === "cli");
@@ -1350,27 +1644,41 @@ export function App() {
     );
   }
 
-  const buildAccountItemProps = (acc: PublicAccount): AccountItemProps => ({
-    account: acc,
-    agyCliActiveEmail: env.agyCliActiveEmail,
-    nowMs: clockNow,
-    selected: selectedIdSet.has(acc.id),
-    busyAction:
-      busyByAccount[acc.id] ??
-      (probeJob?.running && probeJob.statuses[acc.id] === "probing" ? "probe" : null),
-    quotaStatus: quotaStatuses[acc.id],
-    quotaRefreshLocked: quotaRunning,
-    onToggleSelect: toggleSelect,
-    onRefreshQuota: handleRefreshSingle,
-    onOpenProbe: setProbeAccount,
-    onOpenConfig: (account, section = "base") => setAccountModal({ section, account }),
-    onExportSingle: (account) => setExportTarget({ ids: [account.id], email: account.email }),
-    onToggleT3Enabled: handleToggleT3,
-    onToggleDisabled: handleToggleDisabled,
-    onSetCliDefault: handleSetCliDefault,
-    onRelogin: setReloginAccount,
-    onDelete: (account) => setPendingConfirm({ kind: "delete_single", account }),
-  });
+  const buildAccountItemProps = (acc: PublicAccount): AccountItemProps => {
+    const batchProbeStatus = probeJob?.running ? probeJob.statuses[acc.id] : undefined;
+    const activeProbeStatus =
+      batchProbeStatus === "probing" || batchProbeStatus === "queued"
+        ? batchProbeStatus
+        : singleProbeStatuses[acc.id];
+    return {
+      account: acc,
+      agyCliActiveEmail: env.agyCliActiveEmail,
+      nowMs: clockNow,
+      selected: selectedIdSet.has(acc.id),
+      busyAction:
+        busyByAccount[acc.id] ??
+        (activeProbeStatus === "probing" ? "probe" : null),
+      quotaStatus: quotaStatuses[acc.id],
+      probeStatus: activeProbeStatus,
+      quotaRefreshLocked: false,
+      onToggleSelect: toggleSelect,
+      onRefreshQuota: (id) => void handleRefreshSingle(id),
+      onOpenProbe: (account) => {
+        setManualProbeErrors((prev) => ({ ...prev, [account.id]: null }));
+        setProbeAccount(account);
+      },
+      onOpenConfig: (account, section = "base") => {
+        setAccountReloginSeq(null);
+        setAccountModal({ section, account });
+      },
+      onExportSingle: (account) => setExportTarget({ ids: [account.id], email: account.email }),
+      onToggleT3Enabled: handleToggleT3,
+      onToggleDisabled: handleToggleDisabled,
+      onSetCliDefault: handleSetCliDefault,
+      onRelogin: setReloginAccount,
+      onDelete: (account) => setPendingConfirm({ kind: "delete_single", account }),
+    };
+  };
 
   return (
     <div className="flex h-dvh flex-col overflow-clip bg-background text-foreground">
@@ -1378,10 +1686,11 @@ export function App() {
       <AppTopBar
         isDesktop={isDesktop}
         refreshLabel={topbarRefreshLabel}
+        refreshTooltip={topbarRefreshTooltip}
         refreshDisabled={topbarRefreshIds.length === 0 || quotaRunning}
-        refreshSpinning={quotaRunning && quotaScope !== "single"}
+        refreshSpinning={quotaRunning}
         t3ApplyLabel={t3ApplyLabel}
-        t3ApplyDisabled={quotaRunning}
+        t3ApplyDisabled={false}
         onOpenImport={() => setShowImport(true)}
         onRefresh={() => void runQuotaRefresh(topbarRefreshIds, topbarRefreshScope)}
         onOpenT3Apply={() => setShowT3Apply(true)}
@@ -1401,9 +1710,10 @@ export function App() {
                 aria-controls="account-results"
                 onClick={() => setFilterStatus(id)}
               >
-                <span className={issueAccent ? "text-rose-600 dark:text-rose-400" : undefined}>
-                  {label}
-                </span>
+                {issueAccent && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-danger" />
+                )}
+                <span>{label}</span>
                 <span className="ah-count">{statusCounts[id]}</span>
               </button>
             ))}
@@ -1471,12 +1781,14 @@ export function App() {
                 onValueChange={(value) => setFilterStatus(value as FilterStatus)}
               >
                 {statusFilters.map(({ id, label, issueAccent }) => (
-                  <DropdownMenuRadioItem
-                    key={id}
-                    value={id}
-                    className={cn("gap-2", issueAccent && "text-rose-600 dark:text-rose-400")}
-                  >
-                    {label}
+                  <DropdownMenuRadioItem key={id} value={id} className="gap-2">
+                    {issueAccent && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-danger"
+                      />
+                    )}
+                    <span>{label}</span>
                     <span className="ah-count ml-auto">{statusCounts[id]}</span>
                   </DropdownMenuRadioItem>
                 ))}
@@ -1543,7 +1855,7 @@ export function App() {
               <span className="ah-selection-sep" aria-hidden="true" />
 
               <div className="ah-selection-inline">
-                {selectionActions.map(({ id, label, Icon, busy, disabled, onSelect }) => (
+                {selectionActions.map(({ id, label, tooltip, Icon, busy, disabled, onSelect }) => (
                   <Tooltip key={id}>
                     <TooltipTrigger asChild>
                       <span className="inline-flex">
@@ -1559,7 +1871,7 @@ export function App() {
                         </button>
                       </span>
                     </TooltipTrigger>
-                    <TooltipContent>{label}</TooltipContent>
+                    <TooltipContent>{tooltip ?? label}</TooltipContent>
                   </Tooltip>
                 ))}
               </div>
@@ -1727,8 +2039,26 @@ export function App() {
 
       <main
         id="account-results"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-[var(--gutter)] pt-[var(--gutter)] pb-4"
+        className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-y-contain px-[var(--gutter)] pt-[var(--gutter)] pb-4"
       >
+        {dormantKeepAliveCount > 0 && (
+          <Notice variant="warn" className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 flex-1">
+              {interpolate(t.keepAliveBanner, { count: dormantKeepAliveCount })}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 shrink-0 px-2.5 text-[11px]"
+              disabled={quotaRunning}
+              onClick={() => void runQuotaRefresh([], "keep_alive")}
+            >
+              <IconRefresh className={cn("h-3.5 w-3.5", quotaScope === "keep_alive" && "motion-safe:animate-spin")} />
+              <span>{interpolate(t.keepAliveAction, { count: dormantKeepAliveCount })}</span>
+            </Button>
+          </Notice>
+        )}
         {/* Account Cards (Default) or Table View */}
         {filteredAccounts.length === 0 ? (
           <Card className="border-dashed px-6 py-14 text-center">
@@ -1779,7 +2109,7 @@ export function App() {
                     t.colT3,
                     "w-[96px]"
                   )}
-                  <TableHead className="w-[116px] text-right">{t.colActions}</TableHead>
+                  <TableHead className="w-[132px] text-right">{t.colActions}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1811,8 +2141,17 @@ export function App() {
       {(showImport || accountModal) && (
         <AccountFormModal
           key={accountModal ? `${accountModal.account.id}-${accountModal.section}` : "create"}
-          account={accountModal?.account ?? null}
+          account={
+            accountModal
+              ? (accounts.find((a) => a.id === accountModal.account.id) ?? accountModal.account)
+              : null
+          }
           initialSection={accountModal?.section ?? "base"}
+          reloginNoticeRevision={
+            accountModal && accountReloginSeq?.accountId === accountModal.account.id
+              ? accountReloginSeq.seq
+              : 0
+          }
           suspended={Boolean(settingsTab || pendingConfirm?.kind === "remove_t3" || reloginAccount)}
           globalProxyUrl={settings.globalProxy.proxyUrl}
           agyCliActiveEmail={env.agyCliActiveEmail}
@@ -1837,6 +2176,7 @@ export function App() {
           onClose={() => {
             setShowImport(false);
             setAccountModal(null);
+            setAccountReloginSeq(null);
           }}
           onSaved={(msg) => {
             void reloadDashboard();
@@ -1875,6 +2215,7 @@ export function App() {
         <T3ApplyDialog
           t3ApplySettings={settings.t3Apply}
           quotaRunning={quotaRunning}
+          quotaRevision={quotaRevision}
           onUpdated={() => {
             void reloadDashboard();
           }}
@@ -1887,7 +2228,7 @@ export function App() {
 
       {reloginAccount && (
         <ReloginModal
-          account={reloginAccount}
+          account={accounts.find((a) => a.id === reloginAccount.id) ?? reloginAccount}
           suspended={Boolean(settingsTab)}
           onCompleted={handleReloginCompleted}
           onClose={() => setReloginAccount(null)}
@@ -1896,11 +2237,20 @@ export function App() {
 
       {probeAccount && (
         <ProbeModal
-          account={probeAccount}
+          key={probeAccount.id}
+          account={accounts.find((a) => a.id === probeAccount.id) ?? probeAccount}
           globalProxyUrl={settings.globalProxy.proxyUrl}
           commonProbeModel={snapshot?.commonProbeModel}
+          probing={Boolean(
+            singleProbeStatuses[probeAccount.id] ||
+              (probeJob?.running &&
+                (probeJob.statuses[probeAccount.id] === "probing" ||
+                  probeJob.statuses[probeAccount.id] === "queued"))
+          )}
+          quotaBusy={isQuotaStatusActive(quotaStatuses[probeAccount.id])}
+          probeError={manualProbeErrors[probeAccount.id] ?? null}
           onClose={() => setProbeAccount(null)}
-          onProbed={handleProbed}
+          onRunProbe={(accountId, model, prompt) => void handleRunSingleProbe(accountId, model, prompt)}
         />
       )}
 

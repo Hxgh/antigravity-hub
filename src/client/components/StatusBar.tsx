@@ -33,8 +33,8 @@ export interface StatusBarItem {
 }
 
 function dotToneClass(dot?: StatusDotTone): string | null {
-  if (dot === "ok") return "bg-emerald-500";
-  if (dot === "error") return "bg-rose-500";
+  if (dot === "ok") return "bg-status-success";
+  if (dot === "error") return "bg-status-danger";
   if (dot === "muted") return "bg-muted-foreground/50";
   return null;
 }

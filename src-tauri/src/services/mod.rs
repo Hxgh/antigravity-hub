@@ -11,7 +11,7 @@ mod web_auth;
 pub use error::ServiceError;
 pub use types::*;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -22,9 +22,10 @@ use tokio::sync::{broadcast, Mutex};
 use crate::agy_runner::{detect_agy_version, resolve_common_probe_model};
 use crate::models::{
     AccountProxyConfig, AccountProxyMode, AccountRecord, AppSettings, BatchRefreshProgressEvent,
-    EnvironmentStatus, GlobalProxySettings, HubEvent, ProbeJobSnapshot, PublicAccount,
-    PublicAppSettings, QuotaJobScope, QuotaJobSnapshot, QuotaProgressPayload, StateChangedPayload,
-    ACCENT_PALETTE, DEFAULT_PROBE_MODEL,
+    EnvironmentStatus, GlobalProxySettings, HubEvent, ProbeAccountProgressStatus,
+    ProbeJobSnapshot, PublicAccount, PublicAppSettings, QuotaAccountProgressStatus,
+    QuotaJobScope, QuotaJobSnapshot, QuotaProgressPayload, StateChangedPayload, ACCENT_PALETTE,
+    DEFAULT_PROBE_MODEL,
 };
 use crate::proxy::{normalize_no_proxy, normalize_proxy_url};
 use crate::store::{
@@ -33,13 +34,13 @@ use crate::store::{
 };
 use crate::t3_sync::{
     compute_live_status_for_account, default_display_name, discover_local_oauth_client_from_t3,
-    discover_t3_base_config, inspect_t3_instances, read_active_agy_cli_email, sync_account_to_t3,
-    t3_caches_dir, t3_providers_antigravity_dir, t3_settings_path, toggle_t3_instance_enabled,
-    SyncT3Input,
+    discover_t3_base_config, inspect_t3_instances, read_active_agy_cli_email,
+    reconcile_pool_oauth_with_targets, sync_account_to_t3, t3_caches_dir,
+    t3_providers_antigravity_dir, t3_settings_path, toggle_t3_instance_enabled, SyncT3Input,
 };
 use crate::web_server::{AssetResolverFn, SessionStore, WebServerManager};
 
-use self::job_runner::compute_elapsed_ms;
+use self::job_runner::{compute_elapsed_ms, ActiveSandboxOp};
 use self::login::ActiveOfficialLoginSession;
 
 #[derive(Clone)]
@@ -55,10 +56,11 @@ pub struct AppService {
     cli_home: Option<PathBuf>,
     op_lock: Arc<Mutex<()>>,
     quota_run_lock: Arc<Mutex<()>>,
-    active_quota_accounts: Arc<std::sync::Mutex<HashSet<String>>>,
+    active_sandbox_ops: Arc<std::sync::Mutex<HashMap<String, ActiveSandboxOp>>>,
+    single_quota_statuses: Arc<std::sync::Mutex<HashMap<String, (u64, QuotaAccountProgressStatus)>>>,
     quota_job: Arc<std::sync::Mutex<QuotaJobSnapshot>>,
     probe_run_lock: Arc<Mutex<()>>,
-    active_probe_accounts: Arc<std::sync::Mutex<HashSet<String>>>,
+    single_probe_statuses: Arc<std::sync::Mutex<HashMap<String, (u64, ProbeAccountProgressStatus)>>>,
     probe_job: Arc<std::sync::Mutex<ProbeJobSnapshot>>,
     next_job_id: Arc<AtomicU64>,
     events_tx: broadcast::Sender<HubEvent>,
@@ -81,10 +83,11 @@ impl AppService {
             cli_home: None,
             op_lock: Arc::new(Mutex::new(())),
             quota_run_lock: Arc::new(Mutex::new(())),
-            active_quota_accounts: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            active_sandbox_ops: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            single_quota_statuses: Arc::new(std::sync::Mutex::new(HashMap::new())),
             quota_job: Arc::new(std::sync::Mutex::new(QuotaJobSnapshot::default())),
             probe_run_lock: Arc::new(Mutex::new(())),
-            active_probe_accounts: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            single_probe_statuses: Arc::new(std::sync::Mutex::new(HashMap::new())),
             probe_job: Arc::new(std::sync::Mutex::new(ProbeJobSnapshot::default())),
             next_job_id: Arc::new(AtomicU64::new(0)),
             events_tx,
@@ -137,6 +140,30 @@ impl AppService {
                 let mut snap = guard.clone();
                 snap.elapsed_ms = compute_elapsed_ms(snap.started_at_ms, snap.finished_at_ms);
                 snap
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn active_single_quotas(&self) -> HashMap<String, QuotaAccountProgressStatus> {
+        self.single_quota_statuses
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(id, (_, status))| (id.clone(), *status))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn active_single_probes(&self) -> HashMap<String, ProbeAccountProgressStatus> {
+        self.single_probe_statuses
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(id, (_, status))| (id.clone(), *status))
+                    .collect()
             })
             .unwrap_or_default()
     }
@@ -204,14 +231,43 @@ impl AppService {
         self.get_dashboard_for_token(None).await
     }
 
+    pub(super) fn merge_worker_oauth(stored: &mut AccountRecord, worker: &AccountRecord) {
+        if crate::sandbox::is_candidate_oauth_fresher(&stored.oauth, &worker.oauth) {
+            let mut next = worker.oauth.clone();
+            if next.client_id.is_none() {
+                next.client_id = stored.oauth.client_id.clone();
+            }
+            if next.client_secret.is_none() {
+                next.client_secret = stored.oauth.client_secret.clone();
+            }
+            stored.oauth = next;
+        } else if worker.oauth.refreshed_at.is_some() {
+            stored.oauth.refreshed_at = worker.oauth.refreshed_at.clone();
+        }
+    }
+
     pub async fn get_dashboard_for_token(
         &self,
         current_token: Option<&str>,
     ) -> Result<DashboardSnapshot, String> {
-        let (dir, settings, pool) = self.load_state().await?;
+        let (dir, settings, pool, t3_instances, enabled_count, total_count) = {
+            let _guard = self.op_lock.lock().await;
+            let (dir, settings, mut pool) = self.load_state().await?;
+            let t3_dir = PathBuf::from(&settings.t3_dir);
+            let (t3_instances, enabled_count, total_count) =
+                inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+            if reconcile_pool_oauth_with_targets(
+                &dir,
+                &settings,
+                &mut pool.accounts,
+                &t3_instances,
+                self.cli_home.as_deref(),
+            ) {
+                save_pool(&dir, &pool)?;
+            }
+            (dir, settings, pool, t3_instances, enabled_count, total_count)
+        };
         let t3_dir = PathBuf::from(&settings.t3_dir);
-        let (t3_instances, enabled_count, total_count) =
-            inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
 
         let agy_version = detect_agy_version(&settings.agy_binary_path).await;
         let agy_detected = agy_version.is_some() || Path::new(&settings.agy_binary_path).is_file();
@@ -271,6 +327,8 @@ impl AppService {
                 .then_some(active_job),
             probe_job: (active_probe_job.running || active_probe_job.finished_at_ms.is_some())
                 .then_some(active_probe_job),
+            active_single_quotas: self.active_single_quotas(),
+            active_single_probes: self.active_single_probes(),
             common_probe_model,
         })
     }
@@ -340,6 +398,17 @@ impl AppService {
         }
         if let Some(close_to_tray) = input.close_to_tray {
             settings.close_to_tray = close_to_tray;
+        }
+        if let Some(raw_shortcut) = input.toggle_shortcut {
+            let trimmed = raw_shortcut.trim();
+            settings.toggle_shortcut = if trimmed.is_empty() {
+                None
+            } else {
+                Some(crate::shortcuts::normalize_shortcut_string(trimmed)?)
+            };
+        }
+        if let Some(auto_resolve) = input.auto_resolve_shortcut_conflict {
+            settings.auto_resolve_shortcut_conflict = auto_resolve;
         }
         if let Some(policy) = input.t3_apply {
             policy.validate()?;
@@ -453,6 +522,24 @@ impl AppService {
         }
         self.emit_state_changed("settings_updated");
         Ok(public)
+    }
+
+    pub async fn apply_auto_resolved_toggle_shortcut(
+        &self,
+        resolved: Option<String>,
+    ) -> Result<PublicAppSettings, String> {
+        let _guard = self.op_lock.lock().await;
+        let (dir, mut settings, _) = self.load_state().await?;
+        let normalized = match resolved.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(crate::shortcuts::normalize_shortcut_string(raw)?),
+            None => None,
+        };
+        if settings.toggle_shortcut != normalized {
+            settings.toggle_shortcut = normalized;
+            save_settings(&dir, &settings)?;
+            self.emit_state_changed("settings_updated");
+        }
+        Ok(to_public_settings(&settings))
     }
 
     pub async fn discover_oauth_defaults(&self) -> Result<PublicAppSettings, String> {

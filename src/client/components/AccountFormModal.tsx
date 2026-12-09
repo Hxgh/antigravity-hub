@@ -35,6 +35,7 @@ import { interpolate, useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import {
   defaultT3DisplayName,
+  emailsMatch,
   formatT3DisplayName,
   formatTierBadge,
   getSavedT3AccentColor,
@@ -50,6 +51,7 @@ import {
   type OfficialLoginFlowHandle,
   type OfficialLoginFlowState,
 } from "./OfficialLoginFlow";
+import { AccountIssueAlert, CopyableAccountEmail } from "./AccountIssueDetails";
 import { SettingGroup, SettingHeader, SettingRow } from "./SettingPrimitives";
 import { JsonImportPreviewSection } from "./account-form/JsonImportPreviewSection";
 import { T3IntegrationSection } from "./account-form/T3IntegrationSection";
@@ -79,9 +81,151 @@ const DEFAULT_T3_PALETTE = [
   "#EC4899",
 ];
 
+function resolveBaselineAccent(account: PublicAccount | null | undefined, fallback: string): string {
+  return (account?.t3LiveStatus.accentColor || account?.t3Binding?.accentColor || fallback).toUpperCase();
+}
+
+function normalizeProxyForDiff(proxy: AccountProxyConfig): AccountProxyConfig {
+  return {
+    mode: proxy.mode,
+    proxyUrl: proxy.mode === "custom" ? proxy.proxyUrl.trim() : "",
+    noProxy: proxy.noProxy,
+  };
+}
+
+function proxyConfigsEqual(a: AccountProxyConfig, b: AccountProxyConfig): boolean {
+  const na = normalizeProxyForDiff(a);
+  const nb = normalizeProxyForDiff(b);
+  return na.mode === nb.mode && na.proxyUrl === nb.proxyUrl && na.noProxy === nb.noProxy;
+}
+
+function hiddenModelsKey(models?: string[] | null): string {
+  return [...(models ?? [])].sort().join(",");
+}
+
+export interface AccountEditDraft {
+  email: string;
+  accountTier: AccountTier;
+  notes: string;
+  locked: boolean;
+  t3ApplyLocked: boolean;
+  proxyOverride: AccountProxyConfig;
+  t3Enabled: boolean;
+  t3DisplayName: string;
+  t3AccentColor: string;
+  t3HiddenModels: string[];
+}
+
+export interface AccountEditBaseline {
+  fallbackAccent: string;
+  initialDisplayName: string;
+}
+
+export function computeAccountEditDiff(
+  account: PublicAccount,
+  draft: AccountEditDraft,
+  baseline: AccountEditBaseline
+) {
+  const cleanEmail = draft.email.trim().toLowerCase();
+  const nextProxy = normalizeProxyForDiff(draft.proxyOverride);
+  const proxyChanged = !proxyConfigsEqual(nextProxy, account.proxy);
+  const changes = {
+    email: cleanEmail === account.email.trim().toLowerCase() ? undefined : cleanEmail,
+    notes: draft.notes.trim() === (account.notes ?? "") ? undefined : draft.notes.trim(),
+    tier: draft.accountTier === account.tier ? undefined : draft.accountTier,
+    proxy: proxyChanged ? nextProxy : undefined,
+    locked: draft.locked === account.locked ? undefined : draft.locked,
+    t3ApplyLocked:
+      draft.t3ApplyLocked === Boolean(account.t3ApplyLocked) ? undefined : draft.t3ApplyLocked,
+  };
+  const baseChanged = Object.values(changes).some((value) => value !== undefined);
+
+  const isT3Injected = Boolean(account.t3LiveStatus.injected);
+  const origT3Enabled = isT3Injected && account.t3LiveStatus.enabled;
+  const origT3DisplayName = (
+    account.t3LiveStatus.displayName ||
+    account.t3Binding?.displayName ||
+    baseline.initialDisplayName
+  ).trim();
+  const origT3AccentColor = resolveBaselineAccent(account, baseline.fallbackAccent);
+  const hiddenChanged =
+    hiddenModelsKey(account.t3LiveStatus.hiddenModels) !== hiddenModelsKey(draft.t3HiddenModels);
+
+  const shouldSyncT3 =
+    (isT3Injected || draft.t3Enabled) &&
+    (!isT3Injected ||
+      draft.t3Enabled !== origT3Enabled ||
+      draft.t3DisplayName.trim() !== origT3DisplayName ||
+      draft.t3AccentColor.toUpperCase() !== origT3AccentColor ||
+      hiddenChanged);
+
+  return {
+    cleanEmail,
+    changes,
+    baseChanged,
+    hiddenChanged,
+    shouldSyncT3,
+    hasChanges: baseChanged || shouldSyncT3,
+  };
+}
+
+export function reconcileAccountDraftAfterRefresh(
+  prevAccount: PublicAccount,
+  nextAccount: PublicAccount,
+  draft: AccountEditDraft,
+  baseline: AccountEditBaseline
+): { draft: AccountEditDraft; nextInitialDisplayName: string } {
+  const prevT3Enabled = prevAccount.t3LiveStatus.injected && prevAccount.t3LiveStatus.enabled;
+  const nextT3Enabled = nextAccount.t3LiveStatus.injected && nextAccount.t3LiveStatus.enabled;
+  const prevHidden = hiddenModelsKey(prevAccount.t3LiveStatus.hiddenModels);
+  const prevAccent = resolveBaselineAccent(prevAccount, baseline.fallbackAccent);
+  const nextAccent = resolveBaselineAccent(nextAccount, baseline.fallbackAccent);
+  const prevDefaultName =
+    prevAccount.t3LiveStatus.displayName ||
+    prevAccount.t3Binding?.displayName ||
+    baseline.initialDisplayName;
+  const nextDefaultName =
+    nextAccount.t3LiveStatus.displayName ||
+    nextAccount.t3Binding?.displayName ||
+    defaultT3DisplayName(nextAccount);
+
+  return {
+    nextInitialDisplayName: nextDefaultName,
+    draft: {
+      email:
+        draft.email.trim().toLowerCase() === prevAccount.email.trim().toLowerCase()
+          ? nextAccount.email
+          : draft.email,
+      accountTier: draft.accountTier === prevAccount.tier ? nextAccount.tier : draft.accountTier,
+      notes:
+        draft.notes.trim() === (prevAccount.notes ?? "") ? (nextAccount.notes ?? "") : draft.notes,
+      locked: draft.locked === prevAccount.locked ? nextAccount.locked : draft.locked,
+      t3ApplyLocked:
+        draft.t3ApplyLocked === Boolean(prevAccount.t3ApplyLocked)
+          ? Boolean(nextAccount.t3ApplyLocked)
+          : draft.t3ApplyLocked,
+      proxyOverride: proxyConfigsEqual(draft.proxyOverride, prevAccount.proxy)
+        ? nextAccount.proxy
+        : draft.proxyOverride,
+      t3Enabled: draft.t3Enabled === prevT3Enabled ? nextT3Enabled : draft.t3Enabled,
+      t3DisplayName:
+        draft.t3DisplayName.trim() === prevDefaultName.trim()
+          ? nextDefaultName
+          : draft.t3DisplayName,
+      t3AccentColor:
+        draft.t3AccentColor.toUpperCase() === prevAccent ? nextAccent : draft.t3AccentColor,
+      t3HiddenModels:
+        hiddenModelsKey(draft.t3HiddenModels) === prevHidden
+          ? (nextAccount.t3LiveStatus.hiddenModels ?? [])
+          : draft.t3HiddenModels,
+    },
+  };
+}
+
 interface AccountFormModalProps {
   account?: PublicAccount | null;
   initialSection?: "base" | "t3";
+  reloginNoticeRevision?: number;
   suspended?: boolean;
   globalProxyUrl: string;
   agyCliActiveEmail?: string | null;
@@ -99,6 +243,7 @@ interface AccountFormModalProps {
 export function AccountFormModal({
   account: initialAccount,
   initialSection = "base",
+  reloginNoticeRevision = 0,
   suspended = false,
   globalProxyUrl,
   agyCliActiveEmail,
@@ -127,26 +272,18 @@ export function AccountFormModal({
     busy: null,
   });
 
-  useEffect(() => {
-    setPersistedAccount(initialAccount);
-    if (!initialAccount) return;
-    setEmailInput(initialAccount.email);
-    setAccountTier(initialAccount.tier);
-    setNotes(initialAccount.notes ?? "");
-    setLocked(initialAccount.locked);
-    setT3ApplyLocked(Boolean(initialAccount.t3ApplyLocked));
-    setProxyOverride(initialAccount.proxy);
-    if (initialAccount.proxy.mode !== "inherit") {
-      setShowProxyOverride(true);
-    }
-    setT3Enabled(initialAccount.t3LiveStatus.injected && initialAccount.t3LiveStatus.enabled);
-    setT3HiddenModels(initialAccount.t3LiveStatus.hiddenModels ?? []);
-  }, [initialAccount]);
-
   const colors = palette.length > 0 ? palette : DEFAULT_T3_PALETTE;
   const existingColors = existingInstances
     .map((inst) => inst.accentColor)
     .filter((c): c is string => Boolean(c && /^#[0-9a-fA-F]{6}$/.test(c)));
+
+  const initialFallbackAccentRef = useRef<string>(
+    (getSavedT3AccentColor() || existingColors[0] || colors[0] || "#10B981").toUpperCase()
+  );
+  const initialDisplayNameRef = useRef<string>(
+    initialAccount ? defaultT3DisplayName(initialAccount) : ""
+  );
+  const prevInitialAccountRef = useRef<PublicAccount | null | undefined>(initialAccount);
 
   // Section 1: Minimal Base Account State
   const [credential, setCredential] = useState("");
@@ -191,8 +328,8 @@ export function AccountFormModal({
     account ? account.t3LiveStatus.injected && account.t3LiveStatus.enabled : true
   );
   const [t3NameFmt, setT3NameFmt] = useState<T3NameFormat>(getSavedT3NameFormat);
-  const [t3DisplayName, setT3DisplayName] = useState<string>(() =>
-    account ? defaultT3DisplayName(account) : ""
+  const [t3DisplayName, setT3DisplayName] = useState<string>(
+    () => initialDisplayNameRef.current
   );
   const [t3DisplayNameTouched, setT3DisplayNameTouched] = useState<boolean>(() =>
     Boolean(account?.t3LiveStatus.displayName || account?.t3Binding?.displayName)
@@ -200,14 +337,7 @@ export function AccountFormModal({
   const existingT3InstanceId =
     account?.t3LiveStatus.instanceId || account?.t3Binding?.instanceId || undefined;
   const [t3AccentColor, setT3AccentColor] = useState<string>(() =>
-    (
-      account?.t3LiveStatus.accentColor ||
-      account?.t3Binding?.accentColor ||
-      getSavedT3AccentColor() ||
-      existingColors[0] ||
-      colors[0] ||
-      "#10B981"
-    ).toUpperCase()
+    resolveBaselineAccent(account, initialFallbackAccentRef.current)
   );
   const [t3HiddenModels, setT3HiddenModels] = useState<string[]>(
     () => account?.t3LiveStatus.hiddenModels ?? []
@@ -216,6 +346,85 @@ export function AccountFormModal({
   const [resolvedRt, setResolvedRt] = useState<{ input: string; info: RtResolveResult } | null>(null);
   const rtInfo = resolvedRt?.input === trimmedInput ? resolvedRt.info : null;
   const email = emailInput ?? rtInfo?.email ?? "";
+  const currentEditDraft = useMemo<AccountEditDraft>(
+    () => ({
+      email,
+      accountTier,
+      notes,
+      locked,
+      t3ApplyLocked,
+      proxyOverride,
+      t3Enabled,
+      t3DisplayName,
+      t3AccentColor,
+      t3HiddenModels,
+    }),
+    [
+      email,
+      accountTier,
+      notes,
+      locked,
+      t3ApplyLocked,
+      proxyOverride,
+      t3Enabled,
+      t3DisplayName,
+      t3AccentColor,
+      t3HiddenModels,
+    ]
+  );
+  const currentEditDraftRef = useRef<AccountEditDraft>(currentEditDraft);
+  currentEditDraftRef.current = currentEditDraft;
+
+  useEffect(() => {
+    const prev = prevInitialAccountRef.current;
+    prevInitialAccountRef.current = initialAccount;
+    setPersistedAccount(initialAccount);
+    if (!initialAccount || prev === initialAccount) return;
+
+    if (!prev || prev.id !== initialAccount.id) {
+      initialDisplayNameRef.current = defaultT3DisplayName(initialAccount);
+      setEmailInput(initialAccount.email);
+      setAccountTier(initialAccount.tier);
+      setNotes(initialAccount.notes ?? "");
+      setLocked(initialAccount.locked);
+      setT3ApplyLocked(Boolean(initialAccount.t3ApplyLocked));
+      setProxyOverride(initialAccount.proxy);
+      setShowProxyOverride(initialAccount.proxy.mode !== "inherit");
+      setT3Enabled(initialAccount.t3LiveStatus.injected && initialAccount.t3LiveStatus.enabled);
+      setT3DisplayName(initialDisplayNameRef.current);
+      setT3DisplayNameTouched(
+        Boolean(initialAccount.t3LiveStatus.displayName || initialAccount.t3Binding?.displayName)
+      );
+      setT3AccentColor(resolveBaselineAccent(initialAccount, initialFallbackAccentRef.current));
+      setT3HiddenModels(initialAccount.t3LiveStatus.hiddenModels ?? []);
+      return;
+    }
+
+    // Same account refreshed (e.g. after re-login): reconcile untouched fields while keeping user drafts.
+    const reconciled = reconcileAccountDraftAfterRefresh(
+      prev,
+      initialAccount,
+      currentEditDraftRef.current,
+      {
+        fallbackAccent: initialFallbackAccentRef.current,
+        initialDisplayName: initialDisplayNameRef.current,
+      }
+    );
+    initialDisplayNameRef.current = reconciled.nextInitialDisplayName;
+    setEmailInput(reconciled.draft.email);
+    setAccountTier(reconciled.draft.accountTier);
+    setNotes(reconciled.draft.notes);
+    setLocked(reconciled.draft.locked);
+    setT3ApplyLocked(reconciled.draft.t3ApplyLocked);
+    setProxyOverride(reconciled.draft.proxyOverride);
+    if (initialAccount.proxy.mode !== "inherit") {
+      setShowProxyOverride(true);
+    }
+    setT3Enabled(reconciled.draft.t3Enabled);
+    setT3DisplayName(reconciled.draft.t3DisplayName);
+    setT3AccentColor(reconciled.draft.t3AccentColor);
+    setT3HiddenModels(reconciled.draft.t3HiddenModels);
+  }, [initialAccount]);
   const [manualDedupe, setManualDedupe] = useState<DedupeStrategy>("merge");
   const matchedExisting = useMemo<PublicAccount | null>(() => {
     if (isEdit || isOfficialMode || isJsonMode) return null;
@@ -224,7 +433,7 @@ export function AccountFormModal({
     }
     const clean = email.trim().toLowerCase();
     if (!clean || !clean.includes("@")) return null;
-    return existingAccounts.find((item) => item.email.trim().toLowerCase() === clean) ?? null;
+    return existingAccounts.find((item) => emailsMatch(item.email, clean)) ?? null;
   }, [isEdit, isOfficialMode, isJsonMode, rtInfo?.existingAccountId, email, existingAccounts]);
   const [busyAction, setBusyAction] = useState<"resolve" | "file" | "save" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -450,8 +659,8 @@ export function AccountFormModal({
     if (!clean || !clean.includes("@")) return undefined;
     return existingInstances.find((inst) => {
       if (excludeInstanceId && inst.instanceId === excludeInstanceId) return false;
-      const candidate = (inst.externalEmail || inst.sandboxEmail || "").trim().toLowerCase();
-      return candidate === clean;
+      const candidate = (inst.externalEmail || inst.sandboxEmail || "").trim();
+      return emailsMatch(candidate, clean);
     });
   }
 
@@ -480,65 +689,32 @@ export function AccountFormModal({
     });
   }
 
+  const editDiff = useMemo(() => {
+    if (!isEdit || !account) return null;
+    return computeAccountEditDiff(account, currentEditDraft, {
+      fallbackAccent: initialFallbackAccentRef.current,
+      initialDisplayName: initialDisplayNameRef.current,
+    });
+  }, [account, currentEditDraft, isEdit]);
+  const hasEditChanges = Boolean(editDiff?.hasChanges);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (isOfficialMode) {
       void officialFlowRef.current?.submit();
       return;
     }
+    if (isEdit && account && !editDiff?.hasChanges) {
+      return;
+    }
     if (isJsonMode && !jsonPreview) return;
     await runAction("save", async () => {
-      if (isEdit && account) {
-        const cleanEmail = email.trim().toLowerCase();
-        if (!cleanEmail || !cleanEmail.includes("@")) {
+      if (isEdit && account && editDiff) {
+        if (!editDiff.cleanEmail || !editDiff.cleanEmail.includes("@")) {
           setError(t.modals.accountEmailInvalid);
           return;
         }
-        const nextProxy = {
-          mode: proxyOverride.mode,
-          proxyUrl: proxyOverride.mode === "custom" ? proxyOverride.proxyUrl.trim() : "",
-          noProxy: proxyOverride.noProxy,
-        };
-        const proxyChanged =
-          nextProxy.mode !== account.proxy.mode ||
-          nextProxy.proxyUrl !== account.proxy.proxyUrl ||
-          nextProxy.noProxy !== account.proxy.noProxy;
-        const changes = {
-          email: cleanEmail === account.email ? undefined : cleanEmail,
-          notes: notes.trim() === (account.notes ?? "") ? undefined : notes.trim(),
-          tier: accountTier === account.tier ? undefined : accountTier,
-          proxy: proxyChanged ? nextProxy : undefined,
-          locked: locked === account.locked ? undefined : locked,
-          t3ApplyLocked: t3ApplyLocked === Boolean(account.t3ApplyLocked) ? undefined : t3ApplyLocked,
-        };
-        const baseChanged = Object.values(changes).some((value) => value !== undefined);
-
-        const origT3Enabled = account.t3LiveStatus.injected && account.t3LiveStatus.enabled;
-        const origT3DisplayName = defaultT3DisplayName(account);
-        const origT3AccentColor = (
-          account.t3LiveStatus.accentColor ||
-          account.t3Binding?.accentColor ||
-          getSavedT3AccentColor() ||
-          existingColors[0] ||
-          colors[0] ||
-          "#10B981"
-        ).toUpperCase();
-        const origHiddenSorted = [...(account.t3LiveStatus.hiddenModels ?? [])].sort().join(",");
-        const nextHiddenSorted = [...t3HiddenModels].sort().join(",");
-        const hiddenChanged = origHiddenSorted !== nextHiddenSorted;
-
-        const shouldSyncT3 =
-          (isT3Injected || t3Enabled) &&
-          (!isT3Injected ||
-            t3Enabled !== origT3Enabled ||
-            t3DisplayName.trim() !== origT3DisplayName ||
-            t3AccentColor.toUpperCase() !== origT3AccentColor ||
-            hiddenChanged);
-
-        if (!baseChanged && !shouldSyncT3) {
-          onClose();
-          return;
-        }
+        const { cleanEmail, changes, baseChanged, hiddenChanged, shouldSyncT3 } = editDiff;
 
         if (shouldSyncT3 && t3Enabled && t3CatalogModels.length > 0 && enabledModelCount === 0) {
           setError(t.t3ModelsKeepOneHint);
@@ -666,7 +842,7 @@ export function AccountFormModal({
     [existingInstances, existingT3InstanceId, normalizedEmail]
   );
   const isCliDefaultAccount = Boolean(
-    agyCliActiveEmail && normalizedEmail && agyCliActiveEmail.trim().toLowerCase() === normalizedEmail
+    agyCliActiveEmail && normalizedEmail && emailsMatch(agyCliActiveEmail, normalizedEmail)
   );
   const jsonSummary = useMemo(() => {
     if (!jsonPreview) return { added: 0, updated: 0, skipped: 0 };
@@ -686,10 +862,10 @@ export function AccountFormModal({
   }, [jsonPreview, strategy]);
 
   const modalBusy = busyAction !== null || officialState.busy !== null;
-  const needsReloginAlert =
-    isEdit &&
-    account &&
-    (account.healthStatus === "auth_expired" || account.healthStatus === "validation_required");
+  const isAuthExpiredIssue = Boolean(isEdit && account && account.healthStatus === "auth_expired");
+  const isValidationIssue = Boolean(
+    isEdit && account && account.healthStatus === "validation_required"
+  );
 
   return (
     <Dialog
@@ -706,7 +882,7 @@ export function AccountFormModal({
           t3SectionRef.current.scrollIntoView({ block: "nearest" });
         }}
       >
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <DialogHeader>
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle>{isEdit ? t.accountConfig : t.modals.importTitle}</DialogTitle>
@@ -717,19 +893,27 @@ export function AccountFormModal({
               )}
             </div>
             {isEdit && account && (
-              <span className="wrap-anywhere font-mono text-[11px] text-muted-foreground">{account.email}</span>
+              <CopyableAccountEmail email={account.email} />
             )}
           </DialogHeader>
 
           <DialogBody className="space-y-4">
-            {needsReloginAlert && onRequestRelogin && (
-              <Notice variant="warn" className="flex flex-wrap items-center justify-between gap-2">
-                <span className="min-w-0 flex-1">{t.modals.reloginIssueNotice}</span>
+            {isEdit && reloginNoticeRevision > 0 && (
+              <Notice variant="info" className="leading-relaxed">
+                {t.modals.reloginImmediateSavedNotice}
+              </Notice>
+            )}
+            {isAuthExpiredIssue && account && onRequestRelogin && (
+              <Notice
+                variant="error"
+                className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+              >
+                <span className="min-w-0 flex-1 leading-relaxed">{t.modals.reloginIssueNotice}</span>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-7 shrink-0 px-2.5 text-[11px]"
+                  className="h-7 shrink-0 self-start px-2.5 text-[11px] sm:self-center"
                   disabled={modalBusy}
                   onClick={() => onRequestRelogin(account)}
                 >
@@ -738,6 +922,15 @@ export function AccountFormModal({
                 </Button>
               </Notice>
             )}
+            {isValidationIssue &&
+              account &&
+              (account.healthMessage ? (
+                <AccountIssueAlert message={account.healthMessage} />
+              ) : (
+                <Notice variant="warn" className="leading-relaxed">
+                  {t.modals.validationIssueNotice}
+                </Notice>
+              ))}
 
             {/* Section 1: Base Account Config */}
             <section className="space-y-2">
@@ -775,7 +968,7 @@ export function AccountFormModal({
                         {t.modals.tabManualImport}
                       </button>
                     </div>
-                  ) : isEdit && account && onRequestRelogin ? (
+                  ) : isEdit && account && onRequestRelogin && !isAuthExpiredIssue ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -1167,51 +1360,65 @@ export function AccountFormModal({
               />
             )}
 
-            {error && <Notice role="alert" variant="error">{error}</Notice>}
+            {error && <AccountIssueAlert message={error} />}
           </DialogBody>
 
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-w-[76px]"
-              disabled={modalBusy}
-              onClick={onClose}
-            >
-              {t.cancel}
-            </Button>
-            <Button
-              type="submit"
-              variant="default"
-              className="min-w-[76px]"
-              disabled={
-                modalBusy ||
-                (isJsonMode && !jsonPreview) ||
-                (isOfficialMode && officialState.hasSession && !officialState.canComplete)
-              }
-              aria-busy={modalBusy}
-            >
-              {modalBusy && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
-              {isOfficialMode
-                ? officialState.busy === "starting"
-                  ? t.modals.officialLoginGenerating
-                  : officialState.busy === "completing" || busyAction === "save"
-                    ? t.modals.officialLoginCompleting
-                    : officialState.hasSession
-                      ? t.modals.officialLoginSubmitNew
-                      : t.modals.officialLoginGenerateLink
-                : busyAction === "save"
-                  ? t.modals.processing
-                  : isEdit
-                    ? t.save
-                    : isJsonMode
-                      ? t.importJson
-                      : matchedExisting
-                        ? manualDedupe === "skip"
-                          ? t.modals.dedupeSkippedAction
-                          : t.modals.dedupeOverwriteBtn
-                        : t.save}
-            </Button>
+            {isEdit && !hasEditChanges ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-w-[76px]"
+                disabled={modalBusy}
+                onClick={onClose}
+              >
+                {t.close}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-w-[76px]"
+                  disabled={modalBusy}
+                  onClick={onClose}
+                >
+                  {t.cancel}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="default"
+                  className="min-w-[76px]"
+                  disabled={
+                    modalBusy ||
+                    (isJsonMode && !jsonPreview) ||
+                    (isOfficialMode && officialState.hasSession && !officialState.canComplete)
+                  }
+                  aria-busy={modalBusy}
+                >
+                  {modalBusy && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
+                  {isOfficialMode
+                    ? officialState.busy === "starting"
+                      ? t.modals.officialLoginGenerating
+                      : officialState.busy === "completing" || busyAction === "save"
+                        ? t.modals.officialLoginCompleting
+                        : officialState.hasSession
+                          ? t.modals.officialLoginSubmitNew
+                          : t.modals.officialLoginGenerateLink
+                    : busyAction === "save"
+                      ? t.modals.processing
+                      : isEdit
+                        ? t.save
+                        : isJsonMode
+                          ? t.importJson
+                          : matchedExisting
+                            ? manualDedupe === "skip"
+                              ? t.modals.dedupeSkippedAction
+                              : t.modals.dedupeOverwriteBtn
+                            : t.save}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

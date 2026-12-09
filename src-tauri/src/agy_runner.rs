@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -351,14 +352,17 @@ pub fn classify_cli_error(stdout: &str, stderr: &str) -> (AccountHealthStatus, S
     if upper.contains("UNAUTHENTICATED")
         || upper.contains("INVALID_GRANT")
         || upper.contains("SIGN IN ONCE")
+        || upper.contains("PLEASE SIGN IN TO VIEW ACCOUNT USAGE")
+        || upper.contains("LAUNCH THE CLI WITHOUT ARGUMENTS TO SIGN IN")
         || upper.contains("TOKEN HAS BEEN EXPIRED OR REVOKED")
+        || upper.contains("OAUTH SESSION EXPIRED OR REVOKED")
         || upper.contains("AUTHENTICATION REQUIRED")
         || upper.contains("PLEASE VISIT THE URL TO LOG IN")
         || upper.contains("WAITING FOR AUTHENTICATION")
         || upper.contains("AUTHENTICATION FAILED")
         || upper.contains("NOT LOGGED INTO ANTIGRAVITY")
         || upper.contains("AUTH_REQUIRED")
-        || upper.contains("401")
+        || contains_http_status_code(&upper, "401")
     {
         return (
             AccountHealthStatus::AuthExpired,
@@ -408,6 +412,203 @@ pub fn classify_cli_error(stdout: &str, stderr: &str) -> (AccountHealthStatus, S
     )
 }
 
+pub fn classify_cli_error_with_log(
+    stdout: &str,
+    stderr: &str,
+    cli_log_tail: &str,
+) -> (AccountHealthStatus, String, String) {
+    let (status, code, msg) = classify_cli_error(stdout, stderr);
+    let clean_log = strip_ansi_sequences(cli_log_tail);
+    let trimmed_log = clean_log.trim();
+    if trimmed_log.is_empty()
+        || matches!(
+            status,
+            AccountHealthStatus::ValidationRequired | AccountHealthStatus::TosViolation
+        )
+    {
+        return (status, code, msg);
+    }
+
+    let log_upper = clean_log.to_ascii_uppercase();
+    let log_has_revoked_token = log_upper.contains("INVALID_GRANT")
+        || log_upper.contains("TOKEN HAS BEEN EXPIRED OR REVOKED")
+        || log_upper.contains("OAUTH SESSION EXPIRED OR REVOKED")
+        || log_upper.contains("SIGN-OUT-MISSING-AICODE-SCOPE")
+        || log_upper.contains("REFRESH TOKEN EXPIRED");
+
+    let log_has_network_refresh_failure = log_upper
+        .contains("TOKEN REFRESH FAILED DUE TO NETWORK ERROR")
+        || log_upper.contains("TOKEN VALIDATION FAILED DUE TO NETWORK ERROR")
+        || log_upper.contains("PROXYCONNECT")
+        || log_upper.contains("CONNECTION REFUSED")
+        || log_upper.contains("SOCKS")
+        || log_upper.contains("TIMED OUT")
+        || log_upper.contains("CONTEXT DEADLINE EXCEEDED")
+        || log_upper.contains("NO SUCH HOST")
+        || log_upper.contains("TLS HANDSHAKE")
+        || (log_upper.contains("OAUTH")
+            && (log_upper.contains("EOF")
+                || log_upper.contains("DIAL TCP")
+                || log_upper.contains("NETWORK ERROR")));
+
+    // Official agy prints a generic "Please sign in..." or interactive login prompt even when
+    // the 1-hour Access Token refresh merely failed due to proxy/network outage.
+    // Reclassify to ProxyError whenever cli.log confirms network failure without RT revocation.
+    if !log_has_revoked_token
+        && log_has_network_refresh_failure
+        && matches!(
+            status,
+            AccountHealthStatus::AuthExpired | AccountHealthStatus::Error
+        )
+    {
+        let combined = match extract_cli_log_diagnostic(
+            &clean_log,
+            &[
+                "token refresh failed",
+                "proxyconnect",
+                "connection refused",
+                "timed out",
+                "tls",
+                "socks",
+                "no such host",
+                "dial tcp",
+                "token validation failed",
+            ],
+        ) {
+            Some(detail) => format!(
+                "代理或网络连接异常（刷新 Access Token 时网络失败，原 Refresh Token 未被吊销）: {detail}"
+            ),
+            None => msg,
+        };
+        return (
+            AccountHealthStatus::ProxyError,
+            "PROXY_NETWORK_ERROR".to_string(),
+            combined,
+        );
+    }
+
+    if status == AccountHealthStatus::AuthExpired && log_has_revoked_token {
+        if let Some(detail) = extract_cli_log_diagnostic(
+            &clean_log,
+            &[
+                "invalid_grant",
+                "expired or revoked",
+                "sign-out-missing-aicode-scope",
+                "oauth session",
+                "refresh",
+            ],
+        ) {
+            if !msg.contains(&detail) {
+                return (status, code, format!("{msg}\n{detail}"));
+            }
+        }
+    }
+
+    (status, code, msg)
+}
+
+fn is_transient_verify_without_url(
+    health: AccountHealthStatus,
+    msg: &str,
+    cli_log_tail: &str,
+) -> bool {
+    if health != AccountHealthStatus::ValidationRequired {
+        return false;
+    }
+    let upper = msg.to_ascii_uppercase();
+    !msg.contains("https://accounts.google.com/")
+        && !cli_log_tail.contains("https://accounts.google.com/")
+        && !upper.contains("ELIGIBILITY CHECK FAILED")
+}
+
+fn contains_http_status_code(upper: &str, code: &str) -> bool {
+    let bytes = upper.as_bytes();
+    let code_bytes = code.as_bytes();
+    if code_bytes.is_empty() || bytes.len() < code_bytes.len() {
+        return false;
+    }
+    for (idx, window) in bytes.windows(code_bytes.len()).enumerate() {
+        if window != code_bytes {
+            continue;
+        }
+        let prev = (idx > 0).then(|| bytes[idx - 1] as char);
+        let next = (idx + code_bytes.len() < bytes.len())
+            .then(|| bytes[idx + code_bytes.len()] as char);
+        let prev_ok = prev.is_none_or(|c| {
+            !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '_')
+        });
+        let next_ok = next.is_none_or(|c| {
+            !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '_')
+        });
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let prefix_start = idx.saturating_sub(24);
+        let suffix_end = (idx + code_bytes.len() + 24).min(bytes.len());
+        let context = &upper[prefix_start..suffix_end];
+        if context.contains("HTTP")
+            || context.contains("STATUS")
+            || context.contains("ERROR")
+            || context.contains("CODE")
+            || context.contains("UNAUTHORIZED")
+            || context.contains("UNAUTH")
+            || context.contains(&format!("({code})"))
+            || context.contains(&format!("[{code}]"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_cli_log_diagnostic(clean_log: &str, keywords: &[&str]) -> Option<String> {
+    keywords.iter().find_map(|kw| {
+        clean_log
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && line.to_ascii_lowercase().contains(kw))
+            .map(|line| truncate_str(line, 400))
+    })
+}
+
+fn cli_log_path(sandbox_dir: &Path) -> PathBuf {
+    sandbox_dir
+        .join("usage-home")
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("cli.log")
+}
+
+fn file_byte_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn read_appended_cli_log(path: &Path, offset: u64) -> String {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    if len == 0 {
+        return String::new();
+    }
+    let start = if offset <= len {
+        offset.max(len.saturating_sub(65_536))
+    } else {
+        len.saturating_sub(65_536)
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
 fn strip_ansi_sequences(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -444,22 +645,27 @@ fn strip_ansi_sequences(input: &str) -> String {
     out
 }
 
+fn extract_error_string_field(val: &Value) -> Option<&str> {
+    val.as_str().or_else(|| {
+        val.get("message")
+            .or_else(|| val.get("detail"))
+            .or_else(|| val.get("error"))
+            .or_else(|| val.get("error_description"))
+            .or_else(|| val.get("details"))
+            .and_then(Value::as_str)
+    })
+}
+
 fn extract_json_error_from_value(val: &Value) -> Option<String> {
     let candidates = [
-        val.get("error").and_then(|v| {
-            v.as_str().or_else(|| {
-                v.get("message")
-                    .or_else(|| v.get("detail"))
-                    .or_else(|| v.get("error"))
-                    .and_then(Value::as_str)
-            })
-        }),
+        val.get("error").and_then(extract_error_string_field),
+        val.get("error_description").and_then(Value::as_str),
         val.get("message").and_then(Value::as_str),
         val.get("response").and_then(Value::as_str),
         val.get("command").and_then(|c| {
             c.get("error")
-                .or_else(|| c.get("message"))
-                .and_then(Value::as_str)
+                .and_then(extract_error_string_field)
+                .or_else(|| c.get("message").and_then(Value::as_str))
         }),
     ];
     candidates
@@ -497,23 +703,63 @@ fn extract_json_error_from_streams(stdout: &str, stderr: &str) -> Vec<String> {
     out
 }
 
+fn is_substantive_plain_error_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("error")
+        || lower.contains("failed")
+        || lower.contains("eligible")
+        || lower.contains("verify")
+        || lower.contains("validation")
+        || lower.contains("tos_violation")
+        || lower.contains("unauthenticated")
+        || lower.contains("invalid_grant")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("429")
+}
+
 fn extract_error_detail(stdout: &str, stderr: &str, fallback: &str) -> String {
     let json_msgs = extract_json_error_from_streams(stdout, stderr);
-    if !json_msgs.is_empty() {
-        return truncate_str(&json_msgs.join("\n"), 4096);
-    }
-
-    let mut lines = Vec::new();
+    let mut plain_lines = Vec::new();
     for stream in [stderr.trim(), stdout.trim()] {
         for line in stream.lines() {
             let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                lines.push(trimmed);
+            if trimmed.is_empty() {
+                continue;
             }
+            if trimmed.starts_with('{')
+                && trimmed.ends_with('}')
+                && serde_json::from_str::<Value>(trimmed)
+                    .ok()
+                    .is_some_and(|v| v.is_object())
+            {
+                continue;
+            }
+            plain_lines.push(trimmed.to_string());
         }
     }
-    if !lines.is_empty() {
-        return truncate_str(&lines.join("\n"), 4096);
+
+    if !json_msgs.is_empty() {
+        let mut combined = json_msgs.clone();
+        for line in plain_lines {
+            if !is_substantive_plain_error_line(&line) {
+                continue;
+            }
+            let lower_line = line.to_ascii_lowercase();
+            let already_included = combined
+                .iter()
+                .any(|existing| existing.to_ascii_lowercase().contains(&lower_line));
+            if !already_included {
+                combined.push(line);
+            }
+        }
+        return truncate_str(&combined.join("\n"), 8192);
+    }
+
+    if !plain_lines.is_empty() {
+        return truncate_str(&plain_lines.join("\n"), 8192);
     }
     fallback.to_string()
 }
@@ -828,45 +1074,63 @@ pub async fn execute_usage_with_progress(
     let resolved_proxy = resolve_account_proxy(&settings.global_proxy, &account.proxy)
         .map_err(|error| record_usage_failure(account, AccountHealthStatus::ProxyError, error))?;
     let sandbox_dir = manager_sandbox_dir(data_dir, &account.id);
+    let _ = sync_refreshed_oauth_from_sandbox(&sandbox_dir, account);
     provision_sandbox(&sandbox_dir, account, settings)
         .map_err(|error| record_usage_failure(account, AccountHealthStatus::Error, error))?;
 
+    let log_path = cli_log_path(&sandbox_dir);
     let env_map = build_isolated_cli_env(&sandbox_dir, &resolved_proxy);
-    let mut cmd = Command::new(&settings.agy_binary_path);
-    cmd.args(["usage", "--json"])
-        .kill_on_drop(true)
-        .env_clear()
-        .envs(&env_map)
-        .current_dir(&sandbox_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
 
-    let output = tokio::time::timeout(Duration::from_secs(35), cmd.output())
-        .await
-        .map_err(|_| {
-            record_usage_failure(
-                account,
-                AccountHealthStatus::ProxyError,
-                "agy usage --json 执行超时 (35s)".to_string(),
-            )
-        })?
-        .map_err(|e| {
-            record_usage_failure(
-                account,
-                AccountHealthStatus::Error,
-                format!("启动 agy 失败: {e}"),
-            )
-        })?;
+    let mut attempt = 0u8;
+    let (output, stdout, stderr, cli_log_tail) = loop {
+        attempt += 1;
+        let log_offset = file_byte_len(&log_path);
+        let mut cmd = Command::new(&settings.agy_binary_path);
+        cmd.args(["usage", "--json"])
+            .kill_on_drop(true)
+            .env_clear()
+            .envs(&env_map)
+            .current_dir(&sandbox_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let output = tokio::time::timeout(Duration::from_secs(35), cmd.output())
+            .await
+            .map_err(|_| {
+                record_usage_failure(
+                    account,
+                    AccountHealthStatus::ProxyError,
+                    "agy usage --json 执行超时 (35s)".to_string(),
+                )
+            })?
+            .map_err(|e| {
+                record_usage_failure(
+                    account,
+                    AccountHealthStatus::Error,
+                    format!("启动 agy 失败: {e}"),
+                )
+            })?;
 
-    // Sync back any refreshed access token / expiry written by agy into sandbox
-    let _ = sync_refreshed_oauth_from_sandbox(&sandbox_dir, account);
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        // Sync back any refreshed access token / expiry written by agy into sandbox
+        let _ = sync_refreshed_oauth_from_sandbox(&sandbox_dir, account);
+        let cli_log_tail = read_appended_cli_log(&log_path, log_offset);
+
+        if attempt == 1 && !output.status.success() {
+            let (health, _code, msg) = classify_cli_error_with_log(&stdout, &stderr, &cli_log_tail);
+            if is_transient_verify_without_url(health, &msg, &cli_log_tail) {
+                tokio::time::sleep(Duration::from_millis(2200)).await;
+                continue;
+            }
+        }
+        break (output, stdout, stderr, cli_log_tail);
+    };
 
     if !output.status.success() {
-        let (health, _code, msg) = classify_cli_error(&stdout, &stderr);
+        let (health, _code, msg) = classify_cli_error_with_log(&stdout, &stderr, &cli_log_tail);
         return Err(record_usage_failure(account, health, msg));
     }
 
@@ -897,11 +1161,14 @@ pub async fn execute_usage_with_progress(
             }
             account.quota = Some(snapshot.clone());
             apply_usage_tier(account, snapshot.inferred_tier);
-            account.updated_at = Utc::now().to_rfc3339();
+            let now = Utc::now().to_rfc3339();
+            account.oauth.refreshed_at = Some(now.clone());
+            account.updated_at = now;
             Ok(snapshot)
         }
         Err(parse_error) => {
-            let (health, code, msg) = classify_cli_error(&stdout, &stderr);
+            let (health, code, msg) =
+                classify_cli_error_with_log(&stdout, &stderr, &cli_log_tail);
             let message = if code == "CLI_ERROR" {
                 parse_error
             } else {
@@ -1084,12 +1351,16 @@ pub async fn execute_manual_probe_for_account(
         },
     )?;
     let sandbox_dir = manager_sandbox_dir(data_dir, &account.id);
+    let _ = sync_refreshed_oauth_from_sandbox(&sandbox_dir, account);
     provision_sandbox(&sandbox_dir, account, settings).inspect_err(|error| {
         record_probe_result(
             account,
             failed_result(AccountHealthStatus::Error, "SANDBOX_SETUP", error, None),
         );
     })?;
+
+    let log_path = cli_log_path(&sandbox_dir);
+    let log_offset = file_byte_len(&log_path);
 
     let env_map = build_isolated_cli_env(&sandbox_dir, &resolved_proxy);
 
@@ -1199,8 +1470,9 @@ pub async fn execute_manual_probe_for_account(
     };
 
     let _ = sync_refreshed_oauth_from_sandbox(&sandbox_dir, account);
+    let cli_log_tail = read_appended_cli_log(&log_path, log_offset);
 
-    let probe = if timed_out && !auth_aborted {
+    let mut probe = if timed_out && !auth_aborted {
         let trimmed_out = stdout.trim();
         let trimmed_err = stderr.trim();
         let raw_combined = match (trimmed_out.is_empty(), trimmed_err.is_empty()) {
@@ -1219,7 +1491,8 @@ pub async fn execute_manual_probe_for_account(
                 None,
             )
         } else {
-            let (status, code, msg) = classify_cli_error(&stdout, &stderr);
+            let (status, code, msg) =
+                classify_cli_error_with_log(&stdout, &stderr, &cli_log_tail);
             if status == AccountHealthStatus::Error && code == "CLI_ERROR" {
                 failed_result(
                     AccountHealthStatus::ProxyError,
@@ -1242,6 +1515,30 @@ pub async fn execute_manual_probe_for_account(
         )
     };
 
+    if probe.status != AccountHealthStatus::Healthy && !cli_log_tail.trim().is_empty() {
+        let (log_status, log_code, log_msg) =
+            classify_cli_error_with_log(&stdout, &stderr, &cli_log_tail);
+        if matches!(
+            (probe.status, log_status),
+            (
+                AccountHealthStatus::AuthExpired | AccountHealthStatus::Error,
+                AccountHealthStatus::ProxyError
+            )
+        ) {
+            probe.status = AccountHealthStatus::ProxyError;
+            probe.error_code = Some(log_code);
+            probe.message = log_msg;
+        } else if probe.status == AccountHealthStatus::AuthExpired
+            && log_status == AccountHealthStatus::AuthExpired
+            && log_msg.len() > probe.message.len()
+        {
+            probe.message = log_msg;
+        }
+    }
+
+    if probe.status == AccountHealthStatus::Healthy {
+        account.oauth.refreshed_at = Some(probe.checked_at.clone());
+    }
     record_probe_result(account, probe.clone());
     Ok(probe)
 }

@@ -9,8 +9,8 @@ use crate::agy_runner::{
     OfficialLoginProcess,
 };
 use crate::models::{
-    default_account_name, AccountHealthStatus, AccountProxyConfig, AccountRecord, AccountTier,
-    OfficialLoginCompleteResult, OfficialLoginStartResult, SourceFormat,
+    default_account_name, emails_match, AccountHealthStatus, AccountProxyConfig, AccountRecord,
+    AccountTier, OfficialLoginCompleteResult, OfficialLoginStartResult, SourceFormat,
 };
 use crate::sandbox::{extract_oauth_from_sandbox, manager_sandbox_dir, provision_sandbox};
 use crate::store::{save_pool, to_public_account, update_account_proxy};
@@ -194,6 +194,182 @@ impl AppService {
         Ok(existed)
     }
 
+    fn check_relogin_email_match(
+        expected: Option<&str>,
+        actual: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        match actual {
+            Some(actual) if emails_match(actual, expected) => Ok(()),
+            Some(actual) => Err(format!(
+                "登录账号邮箱不匹配：当前账号为 {expected}，但本次登录返回了 {actual}"
+            )),
+            None => Err(format!(
+                "未能确认登录邮箱与 {expected} 一致，为防止误覆盖已取消保存"
+            )),
+        }
+    }
+
+    fn merge_login_oauth(
+        primary: &crate::models::OAuthMaterial,
+        fallback: &crate::models::OAuthMaterial,
+    ) -> crate::models::OAuthMaterial {
+        let mut merged = primary.clone();
+        if merged.refresh_token.trim().is_empty() {
+            merged.refresh_token = fallback.refresh_token.clone();
+        }
+        if merged.client_id.is_none() {
+            merged.client_id = fallback.client_id.clone();
+        }
+        if merged.client_secret.is_none() {
+            merged.client_secret = fallback.client_secret.clone();
+        }
+        if merged.token_type.is_none() {
+            merged.token_type = Some("Bearer".to_string());
+        }
+        if merged.refreshed_at.is_none() {
+            merged.refreshed_at = Some(Utc::now().to_rfc3339());
+        }
+        merged
+    }
+
+    async fn persist_relogin_account(
+        &self,
+        target_id: Option<&str>,
+        session_proxy: &AccountProxyConfig,
+        mut merged_oauth: crate::models::OAuthMaterial,
+        verify_acc: &AccountRecord,
+        verified_email: Option<&str>,
+        apply_usage_success: bool,
+    ) -> Result<OfficialLoginCompleteResult, String> {
+        let _guard = self.op_lock.lock().await;
+        let (dir, mut settings, mut pool) = self.load_state().await?;
+
+        let target_id = target_id.ok_or_else(|| "缺少重登目标账号 ID".to_string())?;
+        if let Some(actual_email) = verified_email {
+            let duplicate_other = pool
+                .accounts
+                .iter()
+                .any(|a| a.id != target_id && emails_match(&a.email, actual_email));
+            if duplicate_other {
+                // Safe guard only triggers for legacy synthetic accounts upgrading email.
+                let is_target_synthetic = pool
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == target_id)
+                    .map(|a| Self::is_synthetic_email(&a.email))
+                    .unwrap_or(false);
+                if is_target_synthetic {
+                    return Err(format!(
+                        "号池中已存在邮箱为 {actual_email} 的账号，请先处理重复账号后再重登"
+                    ));
+                }
+            }
+        }
+
+        let idx = pool
+            .accounts
+            .iter()
+            .position(|a| a.id == target_id)
+            .ok_or_else(|| format!("未找到账号 {target_id}"))?;
+
+        let existing_cid = pool.accounts[idx].oauth.client_id.clone();
+        let existing_csec = pool.accounts[idx].oauth.client_secret.clone();
+        if merged_oauth.client_id.is_none() {
+            merged_oauth.client_id = existing_cid;
+        }
+        if merged_oauth.client_secret.is_none() {
+            merged_oauth.client_secret = existing_csec;
+        }
+
+        {
+            let acc = &mut pool.accounts[idx];
+            if Self::is_synthetic_email(&acc.email) {
+                if let Some(actual_email) = verified_email {
+                    let old_local = acc.email.split('@').next().map(str::to_string);
+                    acc.email = actual_email.to_string();
+                    if old_local.as_deref().is_some_and(|old| {
+                        acc.alias
+                            .as_deref()
+                            .is_some_and(|a| a.trim().eq_ignore_ascii_case(old))
+                    }) {
+                        acc.alias = Some(default_account_name(actual_email, None));
+                    }
+                }
+            }
+            if !acc.locked && acc.proxy != *session_proxy {
+                Self::maybe_record_custom_proxy(&dir, &mut settings, session_proxy)?;
+                update_account_proxy(acc, session_proxy.clone());
+            }
+            acc.oauth = merged_oauth;
+            if apply_usage_success {
+                if verify_acc.tier != AccountTier::Unknown {
+                    acc.tier = verify_acc.tier;
+                }
+                if !verify_acc.available_models.is_empty() {
+                    acc.available_models = verify_acc.available_models.clone();
+                }
+                if let Some(ref q) = verify_acc.quota {
+                    acc.quota = Some(q.clone());
+                }
+            } else if let Some(ref verify_quota) = verify_acc.quota {
+                let checked_at = verify_quota.checked_at.clone();
+                let quota = acc.quota.get_or_insert_with(|| crate::models::QuotaSnapshot {
+                    checked_at: checked_at.clone(),
+                    groups: Vec::new(),
+                    raw_summary: None,
+                    inferred_tier: None,
+                    last_error: None,
+                    last_error_status: None,
+                });
+                quota.checked_at = checked_at;
+                quota.last_error = verify_quota.last_error.clone();
+                quota.last_error_status = verify_quota.last_error_status;
+            }
+            acc.health_status = verify_acc.health_status;
+            acc.health_message = verify_acc.health_message.clone();
+            acc.updated_at = Utc::now().to_rfc3339();
+        }
+
+        let sandbox_dir = manager_sandbox_dir(&dir, &pool.accounts[idx].id);
+        provision_sandbox(&sandbox_dir, &pool.accounts[idx], &settings)?;
+
+        let t3_dir = PathBuf::from(&settings.t3_dir);
+        let t3_resynced = Self::resync_existing_t3_binding(
+            &dir,
+            &t3_dir,
+            &mut settings,
+            &mut pool.accounts[idx],
+            true,
+        )?;
+
+        let updated = pool.accounts[idx].clone();
+        save_pool(&dir, &pool)?;
+
+        let mut cli_default_updated = false;
+        if let Some(active_cli) = read_active_agy_cli_email(self.cli_home.as_deref()) {
+            if emails_match(&active_cli, &updated.email) {
+                cli_default_updated =
+                    set_account_as_agy_cli_default(&updated, self.cli_home.as_deref()).is_ok();
+            }
+        }
+
+        let (t3_instances, _, _) =
+            inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+        let live = compute_live_status_for_account(&t3_dir, &updated, &t3_instances);
+        let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
+        self.emit_state_changed("accounts_changed");
+        Ok(OfficialLoginCompleteResult {
+            mode: OfficialLoginMode::Relogin.as_str().to_string(),
+            outcome: "updated".to_string(),
+            account: to_public_account(&updated, &settings, live, agy_cli_active_email.as_deref()),
+            t3_resynced,
+            cli_default_updated,
+        })
+    }
+
     pub async fn complete_official_login(
         &self,
         input: CompleteOfficialLoginInput,
@@ -241,6 +417,18 @@ impl AppService {
             return Err("官方登录未返回 refresh_token，请重试".to_string());
         }
 
+        if session.mode == OfficialLoginMode::Relogin {
+            if let Some(actual_email) = extracted_email
+                .as_deref()
+                .filter(|e| !Self::is_synthetic_email(e))
+            {
+                Self::check_relogin_email_match(
+                    session.expected_email.as_deref(),
+                    Some(actual_email),
+                )?;
+            }
+        }
+
         let (dir, settings) = {
             let _guard = self.op_lock.lock().await;
             let (dir, settings, _pool) = self.load_state().await?;
@@ -281,22 +469,8 @@ impl AppService {
         if verify_dir.exists() {
             let _ = fs::remove_dir_all(&verify_dir);
         }
-        usage_res?;
 
-        let mut merged_oauth = verify_acc.oauth.clone();
-        if merged_oauth.refresh_token.trim().is_empty() {
-            merged_oauth.refresh_token = extracted_oauth.refresh_token.clone();
-        }
-        if merged_oauth.client_id.is_none() {
-            merged_oauth.client_id = extracted_oauth.client_id.clone();
-        }
-        if merged_oauth.client_secret.is_none() {
-            merged_oauth.client_secret = extracted_oauth.client_secret.clone();
-        }
-        if merged_oauth.token_type.is_none() {
-            merged_oauth.token_type = Some("Bearer".to_string());
-        }
-
+        let merged_oauth = Self::merge_login_oauth(&verify_acc.oauth, &extracted_oauth);
         let verified_email = if !Self::is_synthetic_email(&verify_acc.email) {
             Some(verify_acc.email.trim().to_ascii_lowercase())
         } else {
@@ -305,195 +479,92 @@ impl AppService {
                 .filter(|e| !Self::is_synthetic_email(e))
         };
 
-        if session.mode == OfficialLoginMode::Relogin {
-            if let Some(ref expected) = session.expected_email {
-                match verified_email {
-                    Some(ref actual) if actual.eq_ignore_ascii_case(expected) => {}
-                    Some(ref actual) => {
-                        return Err(format!(
-                            "登录账号邮箱不匹配：当前账号为 {expected}，但本次登录返回了 {actual}"
-                        ));
-                    }
-                    None => {
-                        return Err(format!(
-                            "未能确认登录邮箱与 {expected} 一致，为防止误覆盖已取消保存"
-                        ));
-                    }
-                }
+        if let Err(usage_err) = usage_res {
+            if session.mode == OfficialLoginMode::Relogin
+                && verify_acc.health_status == AccountHealthStatus::ValidationRequired
+                && Self::check_relogin_email_match(
+                    session.expected_email.as_deref(),
+                    verified_email.as_deref(),
+                )
+                .is_ok()
+            {
+                let _ = self
+                    .persist_relogin_account(
+                        session.account_id.as_deref(),
+                        &session.proxy,
+                        merged_oauth,
+                        &verify_acc,
+                        verified_email.as_deref(),
+                        false,
+                    )
+                    .await;
             }
+            return Err(usage_err);
+        }
+
+        if session.mode == OfficialLoginMode::Relogin {
+            Self::check_relogin_email_match(
+                session.expected_email.as_deref(),
+                verified_email.as_deref(),
+            )?;
+            return self
+                .persist_relogin_account(
+                    session.account_id.as_deref(),
+                    &session.proxy,
+                    merged_oauth,
+                    &verify_acc,
+                    verified_email.as_deref(),
+                    true,
+                )
+                .await;
         }
 
         let _guard = self.op_lock.lock().await;
         let (dir, mut settings, mut pool) = self.load_state().await?;
-
-        match session.mode {
-            OfficialLoginMode::New => {
-                let email = match verified_email {
-                    Some(e) => e,
-                    None => {
-                        use sha2::{Digest, Sha256};
-                        let mut h = Sha256::new();
-                        h.update(merged_oauth.refresh_token.as_bytes());
-                        let hex_fp = hex::encode(h.finalize());
-                        format!("rt-{}@antigravity.local", &hex_fp[..8])
-                    }
-                };
-                let (account, t3_resynced, outcome) = self.persist_resolved_new_account(
-                    &dir,
-                    &mut settings,
-                    &mut pool,
-                    email,
-                    input.alias.as_deref(),
-                    input.accent_color.as_deref(),
-                    input.notes.as_deref(),
-                    input.locked,
-                    input.sync_to_t3,
-                    session.proxy,
-                    merged_oauth,
-                    verify_acc.tier,
-                    verify_acc.health_status,
-                    verify_acc.health_message,
-                    verify_acc.quota,
-                    verify_acc.available_models,
-                )?;
-                let mut cli_default_updated = false;
-                if let Some(active_cli) = read_active_agy_cli_email(self.cli_home.as_deref()) {
-                    if active_cli.eq_ignore_ascii_case(&account.email) {
-                        if let Some(stored) = pool.accounts.iter().find(|a| a.id == account.id) {
-                            cli_default_updated = set_account_as_agy_cli_default(
-                                stored,
-                                self.cli_home.as_deref(),
-                            )
-                            .is_ok();
-                        }
-                    }
-                }
-                self.emit_state_changed("accounts_changed");
-                Ok(OfficialLoginCompleteResult {
-                    mode: OfficialLoginMode::New.as_str().to_string(),
-                    outcome,
-                    account,
-                    t3_resynced,
-                    cli_default_updated,
-                })
+        let email = match verified_email {
+            Some(e) => e,
+            None => {
+                use sha2::{Digest, Sha256};
+                let mut h = Sha256::new();
+                h.update(merged_oauth.refresh_token.as_bytes());
+                let hex_fp = hex::encode(h.finalize());
+                format!("rt-{}@antigravity.local", &hex_fp[..8])
             }
-            OfficialLoginMode::Relogin => {
-                let target_id = session
-                    .account_id
-                    .as_deref()
-                    .ok_or_else(|| "缺少重登目标账号 ID".to_string())?;
-                if let Some(ref actual_email) = verified_email {
-                    let duplicate_other = pool.accounts.iter().any(|a| {
-                        a.id != target_id && a.email.eq_ignore_ascii_case(actual_email)
-                    });
-                    if duplicate_other {
-                        // Safe guard only triggers for legacy synthetic accounts upgrading email.
-                        let is_target_synthetic = pool
-                            .accounts
-                            .iter()
-                            .find(|a| a.id == target_id)
-                            .map(|a| Self::is_synthetic_email(&a.email))
-                            .unwrap_or(false);
-                        if is_target_synthetic {
-                            return Err(format!(
-                                "号池中已存在邮箱为 {actual_email} 的账号，请先处理重复账号后再重登"
-                            ));
-                        }
-                    }
+        };
+        let (account, t3_resynced, outcome) = self.persist_resolved_new_account(
+            &dir,
+            &mut settings,
+            &mut pool,
+            email,
+            input.alias.as_deref(),
+            input.accent_color.as_deref(),
+            input.notes.as_deref(),
+            input.locked,
+            input.sync_to_t3,
+            session.proxy,
+            merged_oauth,
+            verify_acc.tier,
+            verify_acc.health_status,
+            verify_acc.health_message,
+            verify_acc.quota,
+            verify_acc.available_models,
+        )?;
+        let mut cli_default_updated = false;
+        if let Some(active_cli) = read_active_agy_cli_email(self.cli_home.as_deref()) {
+            if emails_match(&active_cli, &account.email) {
+                if let Some(stored) = pool.accounts.iter().find(|a| a.id == account.id) {
+                    cli_default_updated =
+                        set_account_as_agy_cli_default(stored, self.cli_home.as_deref()).is_ok();
                 }
-
-                let idx = pool
-                    .accounts
-                    .iter()
-                    .position(|a| a.id == target_id)
-                    .ok_or_else(|| format!("未找到账号 {target_id}"))?;
-
-                let existing_cid = pool.accounts[idx].oauth.client_id.clone();
-                let existing_csec = pool.accounts[idx].oauth.client_secret.clone();
-                if merged_oauth.client_id.is_none() {
-                    merged_oauth.client_id = existing_cid;
-                }
-                if merged_oauth.client_secret.is_none() {
-                    merged_oauth.client_secret = existing_csec;
-                }
-
-                {
-                    let acc = &mut pool.accounts[idx];
-                    if Self::is_synthetic_email(&acc.email) {
-                        if let Some(ref actual_email) = verified_email {
-                            let old_local = acc.email.split('@').next().map(str::to_string);
-                            acc.email = actual_email.clone();
-                            if old_local
-                                .as_deref()
-                                .is_some_and(|old| acc.alias.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case(old)))
-                            {
-                                acc.alias = Some(default_account_name(actual_email, None));
-                            }
-                        }
-                    }
-                    if !acc.locked && acc.proxy != session.proxy {
-                        Self::maybe_record_custom_proxy(&dir, &mut settings, &session.proxy)?;
-                        update_account_proxy(acc, session.proxy);
-                    }
-                    acc.oauth = merged_oauth;
-                    if verify_acc.tier != AccountTier::Unknown {
-                        acc.tier = verify_acc.tier;
-                    }
-                    if !verify_acc.available_models.is_empty() {
-                        acc.available_models = verify_acc.available_models;
-                    }
-                    if let Some(q) = verify_acc.quota {
-                        acc.quota = Some(q);
-                    }
-                    acc.health_status = verify_acc.health_status;
-                    acc.health_message = verify_acc.health_message;
-                    acc.updated_at = Utc::now().to_rfc3339();
-                }
-
-                let sandbox_dir = manager_sandbox_dir(&dir, &pool.accounts[idx].id);
-                provision_sandbox(&sandbox_dir, &pool.accounts[idx], &settings)?;
-
-                let t3_dir = PathBuf::from(&settings.t3_dir);
-                let t3_resynced = Self::resync_existing_t3_binding(
-                    &dir,
-                    &t3_dir,
-                    &mut settings,
-                    &mut pool.accounts[idx],
-                    true,
-                )?;
-
-                let updated = pool.accounts[idx].clone();
-                save_pool(&dir, &pool)?;
-
-                let mut cli_default_updated = false;
-                if let Some(active_cli) = read_active_agy_cli_email(self.cli_home.as_deref()) {
-                    if active_cli.eq_ignore_ascii_case(&updated.email) {
-                        cli_default_updated = set_account_as_agy_cli_default(
-                            &updated,
-                            self.cli_home.as_deref(),
-                        )
-                        .is_ok();
-                    }
-                }
-
-                let (t3_instances, _, _) = inspect_t3_instances(&t3_dir, &pool.accounts)
-                    .unwrap_or_else(|_| (Vec::new(), 0, 0));
-                let live = compute_live_status_for_account(&t3_dir, &updated, &t3_instances);
-                let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
-                self.emit_state_changed("accounts_changed");
-                Ok(OfficialLoginCompleteResult {
-                    mode: OfficialLoginMode::Relogin.as_str().to_string(),
-                    outcome: "updated".to_string(),
-                    account: to_public_account(
-                        &updated,
-                        &settings,
-                        live,
-                        agy_cli_active_email.as_deref(),
-                    ),
-                    t3_resynced,
-                    cli_default_updated,
-                })
             }
         }
+        self.emit_state_changed("accounts_changed");
+        Ok(OfficialLoginCompleteResult {
+            mode: OfficialLoginMode::New.as_str().to_string(),
+            outcome,
+            account,
+            t3_resynced,
+            cli_default_updated,
+        })
     }
 }

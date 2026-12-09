@@ -13,11 +13,12 @@ use crate::models::{
 use crate::store::{save_pool, to_public_account};
 use crate::t3_sync::{
     compute_live_status_for_account, inspect_t3_instances, read_active_agy_cli_email,
+    reconcile_pool_oauth_with_targets, sync_single_account_tokens_with_targets,
 };
 
 use super::job_runner::{
     clamp_worker_concurrency, compute_elapsed_ms, now_unix_ms, spawn_staggered_workers,
-    ActiveAccountGuard,
+    SandboxLeaseGuard, SandboxOpKind, SingleStatusGuard,
 };
 use super::AppService;
 
@@ -28,7 +29,7 @@ struct ReadyProbeJob {
     dir: PathBuf,
     settings: AppSettings,
     targets: Vec<String>,
-    work_items: Vec<AccountRecord>,
+    work_items: Vec<(AccountRecord, SandboxLeaseGuard)>,
     missing_ids: Vec<String>,
     snapshot: ProbeJobSnapshot,
 }
@@ -51,17 +52,25 @@ impl AppService {
             .ok_or_else(|| format!("未找到账号 {id}"))?;
 
         let stored = &mut pool.accounts[idx];
-        stored.oauth = probed.oauth.clone();
+        Self::merge_worker_oauth(stored, probed);
         stored.health_status = probed.health_status;
         stored.health_message = probed.health_message.clone();
         stored.last_probe = probed.last_probe.clone();
         stored.updated_at = probed.updated_at.clone();
-        let saved_acc = stored.clone();
-        save_pool(&dir, &pool)?;
 
         let t3_dir = PathBuf::from(&settings.t3_dir);
         let (t3_instances, _, _) =
             inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+        sync_single_account_tokens_with_targets(
+            &dir,
+            &settings,
+            &mut pool.accounts[idx],
+            &t3_instances,
+            self.cli_home.as_deref(),
+        );
+        let saved_acc = pool.accounts[idx].clone();
+        save_pool(&dir, &pool)?;
+
         let live = compute_live_status_for_account(&t3_dir, &saved_acc, &t3_instances);
         let agy_cli_active_email = read_active_agy_cli_email(self.cli_home.as_deref());
         Ok(to_public_account(
@@ -91,24 +100,54 @@ impl AppService {
         model: Option<String>,
         prompt: Option<String>,
     ) -> Result<(PublicAccount, ProbeResult), String> {
-        let _reservation = ActiveAccountGuard::acquire(
-            &self.active_probe_accounts,
+        let lease = SandboxLeaseGuard::acquire(
+            &self.active_sandbox_ops,
+            &self.next_job_id,
             id,
-            "测活状态锁不可用",
-            "该账号正在测活中，请稍候",
+            SandboxOpKind::Probe,
         )?;
 
         let (dir, settings, mut acc) = {
             let _guard = self.op_lock.lock().await;
-            let (dir, settings, pool) = self.load_state().await?;
-            let acc = pool
+            let (dir, settings, mut pool) = self.load_state().await?;
+            let t3_dir = PathBuf::from(&settings.t3_dir);
+            let (t3_instances, _, _) =
+                inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+            let idx = pool
                 .accounts
                 .iter()
-                .find(|a| a.id == id)
-                .cloned()
+                .position(|a| a.id == id)
                 .ok_or_else(|| format!("未找到账号 {id}"))?;
-            (dir, settings, acc)
+            if sync_single_account_tokens_with_targets(
+                &dir,
+                &settings,
+                &mut pool.accounts[idx],
+                &t3_instances,
+                self.cli_home.as_deref(),
+            ) {
+                save_pool(&dir, &pool)?;
+            }
+            (dir, settings, pool.accounts[idx].clone())
         };
+
+        let resolved_model = resolve_common_probe_model(&[&acc], model.as_deref());
+        let status_guard = SingleStatusGuard::enter(
+            &self.single_probe_statuses,
+            lease.lease_id(),
+            id,
+            ProbeAccountProgressStatus::Probing,
+        );
+        self.emit_hub_event(HubEvent::ProbeProgress(Box::new(ProbeProgressPayload {
+            job_id: 0,
+            model: resolved_model.clone(),
+            current: 1,
+            total: 1,
+            account_id: id.to_string(),
+            status: ProbeAccountProgressStatus::Probing,
+            elapsed_ms: None,
+            probe: None,
+            account: None,
+        })));
 
         let (save_res, probe_res) = self
             .execute_and_persist_probe(
@@ -119,6 +158,37 @@ impl AppService {
                 prompt.as_deref(),
             )
             .await;
+
+        drop(status_guard);
+        drop(lease);
+
+        let public_opt = save_res.as_ref().ok().cloned();
+        let probe_opt = probe_res
+            .as_ref()
+            .ok()
+            .cloned()
+            .or_else(|| public_opt.as_ref().and_then(|p| p.last_probe.clone()));
+        let final_status = match (&save_res, &probe_res) {
+            (Ok(_), Ok(probe)) if probe.status == AccountHealthStatus::Healthy => {
+                ProbeAccountProgressStatus::Done
+            }
+            _ => ProbeAccountProgressStatus::Error,
+        };
+        self.emit_hub_event(HubEvent::ProbeProgress(Box::new(ProbeProgressPayload {
+            job_id: 0,
+            model: probe_opt
+                .as_ref()
+                .map(|p| p.model.clone())
+                .unwrap_or(resolved_model),
+            current: 1,
+            total: 1,
+            account_id: id.to_string(),
+            status: final_status,
+            elapsed_ms: probe_opt.as_ref().map(|p| p.latency_ms),
+            probe: probe_opt,
+            account: public_opt,
+        })));
+
         let public = save_res?;
         self.emit_state_changed("account_probed");
 
@@ -172,7 +242,19 @@ impl AppService {
 
         let (dir, settings, targets, work_items, missing_ids) = {
             let _op_guard = self.op_lock.lock().await;
-            let (dir, settings, pool) = self.load_state().await?;
+            let (dir, settings, mut pool) = self.load_state().await?;
+            let t3_dir = PathBuf::from(&settings.t3_dir);
+            let (t3_instances, _, _) =
+                inspect_t3_instances(&t3_dir, &pool.accounts).unwrap_or_else(|_| (Vec::new(), 0, 0));
+            if reconcile_pool_oauth_with_targets(
+                &dir,
+                &settings,
+                &mut pool.accounts,
+                &t3_instances,
+                self.cli_home.as_deref(),
+            ) {
+                save_pool(&dir, &pool)?;
+            }
 
             let targets: Vec<String> = if account_ids.is_empty() {
                 pool.accounts
@@ -196,8 +278,15 @@ impl AppService {
                     if acc.disabled {
                         continue;
                     }
-                    effective_targets.push(target_id);
-                    work_items.push(acc.clone());
+                    if let Ok(lease) = SandboxLeaseGuard::acquire(
+                        &self.active_sandbox_ops,
+                        &self.next_job_id,
+                        &target_id,
+                        SandboxOpKind::Probe,
+                    ) {
+                        effective_targets.push(target_id);
+                        work_items.push((acc.clone(), lease));
+                    }
                 } else {
                     effective_targets.push(target_id.clone());
                     missing_ids.push(target_id);
@@ -210,7 +299,7 @@ impl AppService {
             (dir, settings, effective_targets, work_items, missing_ids)
         };
 
-        let refs: Vec<&AccountRecord> = work_items.iter().collect();
+        let refs: Vec<&AccountRecord> = work_items.iter().map(|(acc, _)| acc).collect();
         let resolved_model = resolve_common_probe_model(&refs, model.as_deref());
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed) + 1;
         let started_at_ms = now_unix_ms();
@@ -231,9 +320,6 @@ impl AppService {
             statuses,
             last_result: None,
         };
-        if let Ok(mut active) = self.active_probe_accounts.lock() {
-            active.extend(targets.iter().cloned());
-        }
         if let Ok(mut guard) = self.probe_job.lock() {
             *guard = snapshot.clone();
         }
@@ -255,18 +341,12 @@ impl AppService {
         struct ProbeJobGuard {
             service: AppService,
             job_id: u64,
-            targets: Vec<String>,
             active: bool,
         }
         impl Drop for ProbeJobGuard {
             fn drop(&mut self) {
                 if !self.active {
                     return;
-                }
-                if let Ok(mut set) = self.service.active_probe_accounts.lock() {
-                    for id in &self.targets {
-                        set.remove(id);
-                    }
                 }
                 let should_emit = if let Ok(mut guard) = self.service.probe_job.lock() {
                     if guard.job_id == self.job_id && guard.running {
@@ -307,7 +387,6 @@ impl AppService {
         let mut job_guard = ProbeJobGuard {
             service: self.clone(),
             job_id,
-            targets: targets.clone(),
             active: true,
         };
 
@@ -366,7 +445,8 @@ impl AppService {
                     account_id: String,
                     acc: Box<AccountRecord>,
                     saved_account: Option<Box<PublicAccount>>,
-                    result: Result<ProbeResult, String>,
+                    result: Box<Result<ProbeResult, String>>,
+                    lease: SandboxLeaseGuard,
                 },
             }
 
@@ -385,7 +465,7 @@ impl AppService {
                 work_items,
                 concurrency,
                 stagger,
-                move |mut acc, tx_ref| {
+                move |(mut acc, lease), tx_ref| {
                     let svc = svc.clone();
                     let worker_dir = worker_dir.clone();
                     let worker_settings = worker_settings.clone();
@@ -409,7 +489,8 @@ impl AppService {
                             account_id,
                             acc: Box::new(acc),
                             saved_account: save_res.ok().map(Box::new),
-                            result,
+                            result: Box::new(result),
+                            lease,
                         });
                     }
                 },
@@ -451,9 +532,11 @@ impl AppService {
                         acc,
                         saved_account,
                         result,
+                        lease,
                     } => {
+                        drop(lease);
                         completed += 1;
-                        let (item_res, prog_status, probe_opt) = match result {
+                        let (item_res, prog_status, probe_opt) = match *result {
                             Ok(probe) => {
                                 let ok = probe.status == AccountHealthStatus::Healthy;
                                 if ok {
@@ -547,11 +630,6 @@ impl AppService {
             }
         }
 
-        if let Ok(mut set) = self.active_probe_accounts.lock() {
-            for id in &targets {
-                set.remove(id);
-            }
-        }
         let elapsed_ms = if let Ok(guard) = self.probe_job.lock() {
             compute_elapsed_ms(guard.started_at_ms, Some(now_unix_ms()))
         } else {

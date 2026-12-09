@@ -6,6 +6,7 @@ import type {
 } from "@shared/types";
 import { useI18n } from "../lib/i18n";
 import { formatHealthBadge } from "../lib/format";
+import { CopyableAccountEmail } from "./AccountIssueDetails";
 import {
   OfficialLoginFlow,
   type OfficialLoginFlowHandle,
@@ -70,9 +71,7 @@ export function ReloginModal({
                 </Badge>
               )}
             </div>
-            <span className="wrap-anywhere font-mono text-[11px] text-muted-foreground">
-              {account.email}
-            </span>
+            <CopyableAccountEmail email={account.email} />
           </DialogHeader>
 
           <DialogBody>

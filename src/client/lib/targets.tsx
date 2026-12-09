@@ -1,6 +1,7 @@
 import { Terminal } from "lucide-react";
 import type { EnvironmentStatus, PublicAccount } from "@shared/types";
 import { T3CodeMark } from "../components/Icons";
+import { emailsMatch } from "./format";
 import { cn } from "./utils";
 
 /**
@@ -155,10 +156,7 @@ export function accountMatchesTarget(
     return account.t3LiveStatus.injected;
   }
   if (targetId === "cli") {
-    return (
-      Boolean(agyCliActiveEmail) &&
-      account.email.toLowerCase() === agyCliActiveEmail!.toLowerCase()
-    );
+    return Boolean(agyCliActiveEmail) && emailsMatch(account.email, agyCliActiveEmail);
   }
   return false;
 }
@@ -180,14 +178,13 @@ export function resolveTargetSummaries(
   let t3Linked = 0;
   let t3Active = 0;
   let cliActive = 0;
-  const cliEmailLower = env.agyCliActiveEmail?.toLowerCase() ?? null;
 
   for (const acc of accounts) {
     if (acc.t3LiveStatus.injected) {
       t3Linked++;
       if (acc.t3LiveStatus.enabled) t3Active++;
     }
-    if (cliEmailLower && acc.email.toLowerCase() === cliEmailLower) cliActive++;
+    if (env.agyCliActiveEmail && emailsMatch(acc.email, env.agyCliActiveEmail)) cliActive++;
   }
 
   const t3Total = Math.max(env.t3TotalAntigravityCount, t3Linked);

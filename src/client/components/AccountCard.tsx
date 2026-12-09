@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import {
   Activity,
   Check,
@@ -14,13 +14,14 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import type { AccountHealthStatus, PublicAccount } from "@shared/types";
+import type { AccountHealthStatus, ProbeAccountProgressStatus, PublicAccount } from "@shared/types";
 import { formatIssueText, getQuotaIssue } from "../lib/account-issue";
-import { copyTextToClipboard } from "../lib/clipboard";
 import { interpolate, useI18n } from "../lib/i18n";
+import { useCopyFeedback } from "../lib/use-copy-feedback";
 import { TargetBadge, TargetMark } from "../lib/targets";
 import { cn } from "../lib/utils";
 import {
+  emailsMatch,
   formatCompactReset,
   formatHealthBadge,
   formatQuotaGroupName,
@@ -60,6 +61,7 @@ export interface AccountItemProps {
   selected: boolean;
   busyAction?: string | null;
   quotaStatus?: QuotaRefreshStatus;
+  probeStatus?: ProbeAccountProgressStatus;
   quotaRefreshLocked?: boolean;
   onToggleSelect: (id: string) => void;
   onRefreshQuota: (id: string) => void;
@@ -273,29 +275,12 @@ function QuotaSummaryBlock({
   const issue = getQuotaIssue(account);
   const issueText = issue ? formatIssueText(issue) : "";
   const issueLabel = issue && (issue.status === "error" ? t.quotaRefresh.error : t.health[issue.status]);
-  const [copiedIssue, setCopiedIssue] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const { status: copyStatus, copy: copyIssue } = useCopyFeedback();
   const issueTextRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    };
-  }, []);
 
   async function handleCopyIssue() {
     if (!issueText) return;
-    if (await copyTextToClipboard(issueText)) {
-      setCopiedIssue(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedIssue(false), 1600);
-    } else if (issueTextRef.current && typeof window !== "undefined") {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(issueTextRef.current);
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
+    await copyIssue(issueText, { key: "issue", fallbackTarget: issueTextRef.current });
   }
 
   return (
@@ -307,8 +292,7 @@ function QuotaSummaryBlock({
               {issueLabel}
             </span>
             <div className="flex shrink-0 items-center gap-1">
-              {onRelogin &&
-                (issue.status === "auth_expired" || issue.status === "validation_required") && (
+              {onRelogin && issue.status === "auth_expired" && (
                   <button
                     type="button"
                     aria-label={`${t.reloginAccount} · ${account.email}`}
@@ -326,12 +310,12 @@ function QuotaSummaryBlock({
                   onClick={() => void handleCopyIssue()}
                   className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-soft hover:text-foreground"
                 >
-                  {copiedIssue ? (
+                  {copyStatus === "copied" ? (
                     <Check aria-hidden="true" className="size-3" />
                   ) : (
                     <Copy aria-hidden="true" className="size-3" />
                   )}
-                  <span>{copiedIssue ? t.copied : t.copy}</span>
+                  <span>{copyStatus === "copied" ? t.copied : t.copy}</span>
                 </button>
               )}
             </div>
@@ -447,6 +431,7 @@ function AccountActionCluster({
   account,
   busyAction,
   quotaStatus,
+  probeStatus,
   quotaRefreshLocked,
   compact = false,
   onRefreshQuota,
@@ -465,20 +450,41 @@ function AccountActionCluster({
   | "onToggleT3Enabled"
 > & { compact?: boolean }) {
   const { locale, t } = useI18n();
-  const isBusy = Boolean(busyAction);
-  const refreshDisabled = isBusy || quotaRefreshLocked;
+  const isRowMutating =
+    busyAction === "t3" || busyAction === "cli" || busyAction === "disabled";
+  const isProbing = probeStatus === "probing" || busyAction === "probe";
+  const isProbeQueued = probeStatus === "queued";
+  const isQuotaActive =
+    quotaStatus === "queued" || quotaStatus === "usage" || quotaStatus === "models";
+  const refreshDisabled =
+    isRowMutating || isProbing || isQuotaActive || Boolean(quotaRefreshLocked);
   const cliDefaultDisabled =
     account.disabled ||
     isIssueHealthStatus(account.healthStatus) ||
-    !account.hasRefreshToken;
+    !account.hasRefreshToken ||
+    isQuotaActive ||
+    isProbing;
   const checking = quotaStatus === "usage" || quotaStatus === "models";
   const feedbackStatus = quotaStatus === "error" && account.quota?.lastError ? undefined : quotaStatus;
   const failed = feedbackStatus === "error" || feedbackStatus === "incomplete";
-  const refreshTitle = t.checkQuota;
+  const refreshTitle = isProbing ? t.probeStatus.probing : t.checkQuota;
   const statusLabel = feedbackStatus ? t.quotaRefresh[feedbackStatus] : undefined;
+  const probeLabel = !statusLabel
+    ? isProbing
+      ? t.probeStatus.probing
+      : isProbeQueued
+        ? t.probeStatus.queued
+        : undefined
+    : undefined;
   const lastChecked = account.quota?.checkedAt
     ? interpolate(t.quotaLastChecked, { time: formatShortTime(account.quota.checkedAt, locale) })
     : null;
+  const lastTokenActive =
+    account.lastTokenRefreshAt && account.lastTokenRefreshAt !== account.quota?.checkedAt
+      ? interpolate(t.keepAliveLastActive, {
+          time: formatShortTime(account.lastTokenRefreshAt, locale),
+        })
+      : null;
   let RefreshIcon: typeof IconRefresh | typeof Loader2 = IconRefresh;
   if (checking) RefreshIcon = Loader2;
   else if (quotaStatus === "queued") RefreshIcon = Clock3;
@@ -487,24 +493,41 @@ function AccountActionCluster({
 
   return (
     <div className="inline-flex min-w-0 items-center justify-end gap-1">
-      {statusLabel && (
+      {statusLabel ? (
         <span
           aria-hidden="true"
           className={cn(
-            "max-w-14 truncate text-[10.5px] leading-tight",
+            "max-w-20 truncate text-[10.5px] leading-tight",
             failed ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"
           )}
         >
           {statusLabel}
         </span>
-      )}
+      ) : probeLabel ? (
+        <span
+          aria-hidden="true"
+          className="inline-flex max-w-20 items-center gap-1 truncate text-[10.5px] leading-tight text-muted-foreground"
+        >
+          {isProbing ? (
+            <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" />
+          ) : (
+            <Clock3 className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">{probeLabel}</span>
+        </span>
+      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            className={cn("ah-icon-btn ghost", compact && "sm", refreshDisabled && "cursor-default", refreshDisabled && !quotaStatus && "opacity-45")}
+            className={cn(
+              "ah-icon-btn ghost",
+              compact && "sm",
+              refreshDisabled && "cursor-default",
+              refreshDisabled && !isQuotaActive && !statusLabel && "opacity-45"
+            )}
             aria-disabled={refreshDisabled || undefined}
-            aria-label={`${refreshTitle} · ${account.email}${statusLabel ? ` · ${statusLabel}` : ""}`}
+            aria-label={`${t.checkQuota} · ${account.email}${statusLabel ? ` · ${statusLabel}` : ""}`}
             aria-busy={checking || undefined}
             onClick={() => {
               if (!refreshDisabled) onRefreshQuota(account.id);
@@ -522,6 +545,7 @@ function AccountActionCluster({
         <TooltipContent>
           <div>{statusLabel ?? refreshTitle}</div>
           {lastChecked && <div className="text-muted-foreground">{lastChecked}</div>}
+          {lastTokenActive && <div className="text-muted-foreground">{lastTokenActive}</div>}
         </TooltipContent>
       </Tooltip>
 
@@ -532,7 +556,7 @@ function AccountActionCluster({
               <button
                 type="button"
                 className={cn("ah-icon-btn ghost", compact && "sm")}
-                disabled={isBusy}
+                disabled={isRowMutating}
                 aria-label={t.moreActions}
               >
                 <IconMore />
@@ -560,7 +584,10 @@ function AccountActionCluster({
               <span>{t.exportSingle}</span>
             </DropdownMenuItem>
             {onToggleDisabled && (
-              <DropdownMenuItem onSelect={() => onToggleDisabled(account, !account.disabled)}>
+              <DropdownMenuItem
+                onSelect={() => onToggleDisabled(account, !account.disabled)}
+                disabled={isQuotaActive || isProbing}
+              >
                 {account.disabled ? (
                   <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                 ) : (
@@ -575,7 +602,10 @@ function AccountActionCluster({
 
           <DropdownMenuGroup>
             <DropdownMenuLabel>{t.menuGroupTools}</DropdownMenuLabel>
-            <DropdownMenuItem onSelect={() => onOpenProbe(account)}>
+            <DropdownMenuItem
+              onSelect={() => onOpenProbe(account)}
+              disabled={isQuotaActive || isProbeQueued}
+            >
               <Activity className="h-3.5 w-3.5 shrink-0" />
               <span>{t.probeHealth}</span>
             </DropdownMenuItem>
@@ -592,7 +622,7 @@ function AccountActionCluster({
 
           <DropdownMenuItem
             onSelect={() => onDelete(account)}
-            disabled={account.locked}
+            disabled={account.locked || isQuotaActive || isProbing}
             className="text-destructive focus:text-destructive"
           >
             <Trash2 className="h-3.5 w-3.5 shrink-0" />
@@ -689,10 +719,10 @@ export function AccountCard(props: AccountItemProps) {
   } = props;
   const { t } = useI18n();
   const live = account.t3LiveStatus;
-  const isBusy = Boolean(busyAction);
+  const isRowMutating =
+    busyAction === "t3" || busyAction === "cli" || busyAction === "disabled";
   const isCliDefault =
-    Boolean(agyCliActiveEmail) &&
-    agyCliActiveEmail!.toLowerCase() === account.email.toLowerCase();
+    Boolean(agyCliActiveEmail) && emailsMatch(agyCliActiveEmail, account.email);
 
   return (
     <TableRow
@@ -736,12 +766,12 @@ export function AccountCard(props: AccountItemProps) {
           <div className="inline-flex items-center gap-2">
             <T3AppliedBadge
               account={account}
-              disabled={isBusy}
+              disabled={isRowMutating}
               onClick={() => onOpenConfig(account, "t3")}
             />
             <AccountSwitch
               checked={live.enabled}
-              blocked={isBusy || (!live.enabled && account.disabled)}
+              blocked={isRowMutating || (!live.enabled && account.disabled)}
               pending={busyAction === "t3"}
               label={`${t.colT3} · ${account.email}`}
               onChange={(checked) => onToggleT3Enabled(account.id, live.instanceId!, checked)}
@@ -752,7 +782,7 @@ export function AccountCard(props: AccountItemProps) {
             <TooltipTrigger asChild>
               <button
                 type="button"
-                disabled={isBusy || account.disabled}
+                disabled={isRowMutating || account.disabled}
                 onClick={() => onOpenConfig(account, "t3")}
                 aria-label={`${t.t3Configure} · ${account.email}`}
                 className="inline-flex h-6 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-soft hover:text-foreground disabled:opacity-50"
@@ -765,11 +795,12 @@ export function AccountCard(props: AccountItemProps) {
         )}
       </TableCell>
 
-      <TableCell className="w-[116px] text-right align-middle whitespace-nowrap">
+      <TableCell className="w-[132px] text-right align-middle whitespace-nowrap">
         <AccountActionCluster
           account={account}
           busyAction={busyAction}
           quotaStatus={props.quotaStatus}
+          probeStatus={props.probeStatus}
           quotaRefreshLocked={props.quotaRefreshLocked}
           onRefreshQuota={props.onRefreshQuota}
           onOpenProbe={props.onOpenProbe}
@@ -795,10 +826,10 @@ export function AccountGridCard(props: AccountItemProps) {
     onOpenConfig,
   } = props;
   const { t } = useI18n();
-  const isBusy = Boolean(busyAction);
+  const isRowMutating =
+    busyAction === "t3" || busyAction === "cli" || busyAction === "disabled";
   const isCliDefault =
-    Boolean(agyCliActiveEmail) &&
-    agyCliActiveEmail!.toLowerCase() === account.email.toLowerCase();
+    Boolean(agyCliActiveEmail) && emailsMatch(agyCliActiveEmail, account.email);
 
   return (
     <Card
@@ -827,7 +858,7 @@ export function AccountGridCard(props: AccountItemProps) {
 
           <T3AppliedBadge
             account={account}
-            disabled={isBusy}
+            disabled={isRowMutating}
             onClick={() => onOpenConfig(account, "t3")}
           />
 
@@ -839,6 +870,7 @@ export function AccountGridCard(props: AccountItemProps) {
             account={account}
             busyAction={busyAction}
             quotaStatus={props.quotaStatus}
+            probeStatus={props.probeStatus}
             quotaRefreshLocked={props.quotaRefreshLocked}
             compact
             onRefreshQuota={props.onRefreshQuota}

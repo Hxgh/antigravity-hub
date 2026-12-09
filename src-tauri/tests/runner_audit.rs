@@ -1,13 +1,14 @@
 use t3_antigravity_manager_lib::adapters::{export_accounts, parse_import_json};
 use t3_antigravity_manager_lib::agy_runner::{
-    classify_cli_error, infer_tier_from_quota_and_models, parse_probe_json_output,
-    parse_usage_json_output, resolve_common_probe_model,
+    classify_cli_error, classify_cli_error_with_log, infer_tier_from_quota_and_models,
+    parse_probe_json_output, parse_usage_json_output, resolve_common_probe_model,
 };
 use t3_antigravity_manager_lib::models::{
     AccountHealthStatus, AccountModelInfo, AccountRecord, AccountTier, DedupeStrategy, ExportFormat,
     QuotaSnapshot,
 };
 use t3_antigravity_manager_lib::proxy::normalize_proxy_url;
+use t3_antigravity_manager_lib::sandbox::build_oauth_file_payload_for_path;
 use t3_antigravity_manager_lib::store::{upsert_imported_accounts, PoolFile};
 
 fn fixture_account() -> AccountRecord {
@@ -230,6 +231,8 @@ async fn usage_failure_preserves_quota_and_success_clears_rate_limit() {
         auto_refresh_on_enter: false,
         auto_refresh_interval_minutes: 20,
         close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
         t3_apply: Default::default(),
         global_proxy: GlobalProxySettings {
             proxy_url: String::new(),
@@ -498,4 +501,206 @@ fn resolve_common_probe_model_selects_lightest_shared_model() {
         resolve_common_probe_model(&[&acc_a, &acc_b], Some("claude-opus-5-5")),
         "claude-opus-5-5"
     );
+}
+
+#[test]
+fn cli_error_extraction_retains_stderr_verification_url_alongside_json_error() {
+    let url = "https://accounts.google.com/v3/signin/continue?continue=https%3A%2F%2Fexample.test%2Fcb&dsh=fixture-token";
+    let json_stdout = r#"{"status":"ERROR","error":"command failed"}"#;
+    let plain_stderr = format!(
+        "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue: {url}"
+    );
+    let (status, code, msg) = classify_cli_error(json_stdout, &plain_stderr);
+    assert_eq!(status, AccountHealthStatus::ValidationRequired);
+    assert_eq!(code, "VALIDATION_REQUIRED");
+    assert!(msg.contains("command failed"));
+    assert!(msg.contains(url));
+}
+
+#[test]
+fn cli_error_401_matching_avoids_request_ids_and_ports() {
+    let (non_http_status, _, _) = classify_cli_error("", "CLI failed trace=req-401 port 401");
+    assert_eq!(non_http_status, AccountHealthStatus::Error);
+
+    let (http_status, http_code, _) =
+        classify_cli_error("", "API returned HTTP/1.1 401 Unauthorized");
+    assert_eq!(http_status, AccountHealthStatus::AuthExpired);
+    assert_eq!(http_code, "AUTH_EXPIRED");
+
+    let (json_status, _, _) = classify_cli_error(r#"{"status":"ERROR","code":401}"#, "");
+    assert_eq!(json_status, AccountHealthStatus::AuthExpired);
+}
+
+#[test]
+fn cli_log_reclassifies_proxy_failure_during_token_refresh_away_from_auth_expired() {
+    let usage_stderr =
+        "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.";
+    let network_log = concat!(
+        "W1209 10:00:00.000000 1234 browser.go:403] token refresh failed due to network error: ",
+        "Post \"https://oauth2.example.test/token\": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused\n",
+        "W1209 10:00:00.000100 1234 keyring.go:71] keyringAuth: token validation failed due to network error (token may still be valid)\n",
+    );
+
+    let (status, code, msg) = classify_cli_error_with_log("", usage_stderr, network_log);
+    assert_eq!(status, AccountHealthStatus::ProxyError);
+    assert_eq!(code, "PROXY_NETWORK_ERROR");
+    assert!(msg.contains("Access Token"));
+    assert!(msg.contains("proxyconnect"));
+
+    let probe_stdout = "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth";
+    let (probe_status, probe_code, _) =
+        classify_cli_error_with_log(probe_stdout, "", network_log);
+    assert_eq!(probe_status, AccountHealthStatus::ProxyError);
+    assert_eq!(probe_code, "PROXY_NETWORK_ERROR");
+
+    let revoked_log = "W1209 10:00:00.000000 1234 browser.go:403] invalid_grant: Token has been expired or revoked.";
+    let (revoked_status, revoked_code, revoked_msg) =
+        classify_cli_error_with_log("", usage_stderr, revoked_log);
+    assert_eq!(revoked_status, AccountHealthStatus::AuthExpired);
+    assert_eq!(revoked_code, "AUTH_EXPIRED");
+    assert!(revoked_msg.contains("invalid_grant"));
+}
+
+#[test]
+fn sandbox_oauth_writer_preserves_extra_metadata_for_matching_rt_and_resets_on_new_rt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let token_path = tmp.path().join("antigravity-oauth-token");
+    let mut acc = fixture_account();
+    acc.oauth.access_token = Some("ya29.fresh-at".to_string());
+    acc.oauth.expiry = Some("2099-01-01T00:00:00Z".to_string());
+
+    let existing = serde_json::json!({
+        "token": {
+            "access_token": "ya29.old-at",
+            "token_type": "Bearer",
+            "refresh_token": acc.oauth.refresh_token,
+            "expiry": "2020-01-01T00:00:00Z",
+            "refresh_token_expires_in": 15552000
+        },
+        "auth_method": "consumer",
+        "id_token_email": acc.email,
+        "scopes": ["openid", "https://www.googleapis.com/auth/cloud-platform"]
+    });
+    std::fs::write(&token_path, serde_json::to_string(&existing).unwrap()).unwrap();
+
+    let merged = build_oauth_file_payload_for_path(&token_path, &acc);
+    assert_eq!(merged["token"]["access_token"], "ya29.fresh-at");
+    assert_eq!(merged["token"]["refresh_token_expires_in"], 15552000);
+    assert_eq!(merged["scopes"][0], "openid");
+
+    // Different RT drops previous login metadata
+    acc.oauth.refresh_token = "new-refresh-token".to_string();
+    let replaced = build_oauth_file_payload_for_path(&token_path, &acc);
+    assert!(replaced.get("scopes").is_none());
+    assert!(replaced["token"].get("refresh_token_expires_in").is_none());
+}
+
+#[test]
+fn settings_toggle_shortcut_null_stays_disabled_across_reload() {
+    use t3_antigravity_manager_lib::models::{AppSettings, DEFAULT_TOGGLE_SHORTCUT};
+    use t3_antigravity_manager_lib::store::{load_or_init_settings, save_settings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("hub");
+    let mut initial = load_or_init_settings(&data_dir).unwrap();
+    assert_eq!(initial.toggle_shortcut.as_deref(), Some(DEFAULT_TOGGLE_SHORTCUT));
+    assert!(initial.auto_resolve_shortcut_conflict);
+
+    // Explicitly clearing must persist as null and reload as None
+    initial.toggle_shortcut = None;
+    initial.auto_resolve_shortcut_conflict = false;
+    save_settings(&data_dir, &initial).unwrap();
+
+    let reloaded = load_or_init_settings(&data_dir).unwrap();
+    assert_eq!(reloaded.toggle_shortcut, None);
+    assert!(!reloaded.auto_resolve_shortcut_conflict);
+
+    // Legacy JSON missing toggleShortcut field defaults to DEFAULT_TOGGLE_SHORTCUT
+    let legacy_raw = r#"{
+        "dataDir": "legacy-hub",
+        "agyBinaryPath": "agy",
+        "t3Dir": "legacy-t3",
+        "staggerDelayMs": 500,
+        "globalProxy": { "proxyUrl": "", "noProxy": "localhost" }
+    }"#;
+    let parsed_legacy: AppSettings = serde_json::from_str(legacy_raw).unwrap();
+    assert_eq!(
+        parsed_legacy.toggle_shortcut.as_deref(),
+        Some(DEFAULT_TOGGLE_SHORTCUT)
+    );
+    assert!(parsed_legacy.auto_resolve_shortcut_conflict);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_retries_once_on_transient_403_verify_without_url() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use t3_antigravity_manager_lib::agy_runner::execute_usage_for_account;
+    use t3_antigravity_manager_lib::models::{
+        AppSettings, GlobalProxySettings, WebServerConfig,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("hub");
+    let count_file = tmp.path().join("usage-count.txt");
+    let mock_agy = tmp.path().join("mock-agy");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  count=0
+  if [ -f "{cnt}" ]; then
+    count=$(cat "{cnt}")
+  fi
+  count=$((count + 1))
+  printf '%s' "$count" > "{cnt}"
+  if [ "$count" -eq 1 ]; then
+    echo "Error: retrieving quota summary: failed to retrieve user quota summary: PERMISSION_DENIED (code 403): Verify your account to continue." >&2
+    exit 1
+  fi
+  printf '%s\n' '{{"status":"SUCCESS","command":{{"data":{{"groups":[{{"name":"Gemini Models","buckets":[{{"id":"b1","window":"5h","remaining_fraction":0.95}}]}}]}}}}}}'
+  exit 0
+fi
+exit 0
+"#,
+        cnt = count_file.display()
+    );
+    fs::write(&mock_agy, script).unwrap();
+    fs::set_permissions(&mock_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let settings = AppSettings {
+        data_dir: data_dir.display().to_string(),
+        agy_binary_path: mock_agy.display().to_string(),
+        t3_dir: tmp.path().join("t3").display().to_string(),
+        stagger_delay_ms: 0,
+        quota_concurrency: 3,
+        probe_concurrency: 3,
+        auto_refresh_on_enter: false,
+        auto_refresh_interval_minutes: 20,
+        close_to_tray: false,
+        toggle_shortcut: None,
+        auto_resolve_shortcut_conflict: true,
+        t3_apply: Default::default(),
+        global_proxy: GlobalProxySettings {
+            proxy_url: String::new(),
+            no_proxy: String::new(),
+        },
+        saved_proxies: Vec::new(),
+        default_oauth_client_id: None,
+        default_oauth_client_secret: None,
+        web_server: WebServerConfig::default(),
+    };
+
+    let mut account = fixture_account();
+    account.available_models.push(AccountModelInfo {
+        id: "gemini-4-hydrogen".into(),
+        name: "Gemini 4 Hydrogen".into(),
+    });
+
+    let snap = execute_usage_for_account(&data_dir, &settings, &mut account)
+        .await
+        .expect("transient 403 without url should recover on retry");
+    assert_eq!(snap.groups.len(), 1);
+    assert_eq!(account.health_status, AccountHealthStatus::Healthy);
+    assert_eq!(fs::read_to_string(&count_file).unwrap(), "2");
 }

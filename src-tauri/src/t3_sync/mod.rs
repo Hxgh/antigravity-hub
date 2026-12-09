@@ -9,8 +9,9 @@ pub use cache::{
 pub use discovery::{
     agy_cli_token_file_path, build_instance_lookup_map, collect_accounts_from_t3,
     discover_local_oauth_client_from_t3, discover_t3_base_config, merge_t3_imported_entry,
-    read_active_agy_cli_email, set_account_as_agy_cli_default, T3DiscoveredBaseConfig,
-    T3ImportedAccountEntry,
+    read_active_agy_cli_email, reconcile_pool_oauth_with_targets,
+    set_account_as_agy_cli_default, sync_single_account_tokens_with_targets,
+    T3DiscoveredBaseConfig, T3ImportedAccountEntry,
 };
 pub(crate) use instances::{ApplyInstanceState, T3ApplyInventory};
 pub use instances::{

@@ -1,3 +1,18 @@
+export function selectElementText(target: HTMLElement | null): void {
+  if (!target) return;
+  const selectable = target as { select?: () => void };
+  if (typeof selectable.select === "function") {
+    selectable.select();
+    return;
+  }
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
   try {

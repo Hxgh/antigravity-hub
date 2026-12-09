@@ -222,16 +222,18 @@ export function AuthorizedDevicesSection({
         action={
           isDesktop ? (
             <div className="flex max-w-full flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={Boolean(busyAction)}
-                onClick={onToggleAddingDevice}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t.modals.webDeviceAdd}
-              </Button>
+              {!addingDevice && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(busyAction)}
+                  onClick={onToggleAddingDevice}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t.modals.webDeviceAdd}
+                </Button>
+              )}
               {ws.devices.length > 0 && (
                 <Button
                   type="button"
@@ -321,7 +323,7 @@ export function AuthorizedDevicesSection({
               onClick={() => onMarkCopied(`devkey-${revealedKey.deviceId}`, revealedKey.deviceKey)}
             >
               {copiedField === `devkey-${revealedKey.deviceId}` ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                <Check className="h-3.5 w-3.5 text-status-success" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
@@ -345,7 +347,7 @@ export function AuthorizedDevicesSection({
                     onClick={() => onPairWebAddress(address, revealedKey.deviceId)}
                   >
                     {copiedField === pairField ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      <Check className="h-3.5 w-3.5 text-status-success" />
                     ) : (
                       <Link2 className="h-3.5 w-3.5" />
                     )}

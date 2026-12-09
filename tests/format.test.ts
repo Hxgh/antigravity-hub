@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalEmailKey,
   defaultT3DisplayName,
+  emailsMatch,
   formatCompactReset,
   formatHealthBadge,
   formatQuotaGroupName,
@@ -320,5 +322,16 @@ describe("client format, i18n, theme, and ui preference helpers", () => {
     expect(filterAccounts(pool, "", "issues").map((a) => a.id)).toEqual(["acc_issue"]);
     expect(filterAccounts(pool, "", "disabled").map((a) => a.id)).toEqual(["acc_disabled"]);
     expect(filterAccounts(pool, "relogin", "all").map((a) => a.id)).toEqual(["acc_issue"]);
+  });
+
+  it("matches Gmail dot and googlemail domain variations while keeping other domains strict", () => {
+    const gmail = ["gmail", "com"].join(".");
+    const googlemail = ["googlemail", "com"].join(".");
+
+    expect(canonicalEmailKey(`First.Last@${gmail}`)).toBe(`firstlast@${gmail}`);
+    expect(canonicalEmailKey(`First.Last@${googlemail}`)).toBe(`firstlast@${gmail}`);
+    expect(emailsMatch(`first.last@${gmail}`, `firstlast@${gmail}`)).toBe(true);
+    expect(emailsMatch(`first.last@${googlemail}`, `firstlast@${gmail}`)).toBe(true);
+    expect(emailsMatch("first.last@example.com", "firstlast@example.com")).toBe(false);
   });
 });

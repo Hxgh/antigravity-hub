@@ -57,12 +57,51 @@ export interface BatchBannerDisplay {
   srText: string;
 }
 
+export function isQuotaStatusActive(status?: QuotaRefreshStatus): status is "queued" | "usage" | "models" {
+  return status === "queued" || status === "usage" || status === "models";
+}
+
 function isQuotaFinished(status?: QuotaRefreshStatus): boolean {
   return status === "done" || status === "error" || status === "incomplete";
 }
 
 function isQuotaActive(status?: QuotaRefreshStatus): status is "usage" | "models" {
   return status === "usage" || status === "models";
+}
+
+/**
+ * Merge a batch job snapshot or single-refresh update into `prev` without clobbering
+ * concurrent independent single-account refreshes or recent outcomes on other accounts.
+ */
+export function mergeConcurrentQuotaStatuses(
+  prev: Partial<Record<string, QuotaRefreshStatus>>,
+  incoming: Partial<Record<string, QuotaRefreshStatus>>,
+  sameJob: boolean
+): Partial<Record<string, QuotaRefreshStatus>> {
+  const next: Partial<Record<string, QuotaRefreshStatus>> = { ...prev };
+  for (const [id, incomingStatus] of Object.entries(incoming)) {
+    if (!incomingStatus) continue;
+    const prevStatus = next[id];
+    if (!sameJob || !prevStatus || QUOTA_STATUS_RANK[incomingStatus] >= QUOTA_STATUS_RANK[prevStatus]) {
+      next[id] = incomingStatus;
+    }
+  }
+  return next;
+}
+
+/**
+ * Drop terminal status feedback (`done`/`error`/`incomplete`) for a specific account
+ * only if it has not already started a newer refresh.
+ */
+export function clearTerminalQuotaStatus(
+  prev: Partial<Record<string, QuotaRefreshStatus>>,
+  accountId: string
+): Partial<Record<string, QuotaRefreshStatus>> {
+  const status = prev[accountId];
+  if (!status || isQuotaStatusActive(status)) return prev;
+  const next = { ...prev };
+  delete next[accountId];
+  return next;
 }
 
 /**

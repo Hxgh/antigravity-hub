@@ -27,6 +27,7 @@ import { Notice } from "./ui/notice";
 interface T3ApplyDialogProps {
   t3ApplySettings?: T3ApplySettings;
   quotaRunning?: boolean;
+  quotaRevision?: number;
   onUpdated?: () => void;
   onClose: () => void;
   onApplied: (result: T3ApplyResult) => void;
@@ -48,14 +49,15 @@ const LIMIT_PRESETS = [1, 2, 3, 5, 8, 10];
 const MIN_QUOTA_PRESETS = [0, 10, 20, 30, 50];
 
 function quotaPctClass(pct: number): string {
-  if (pct <= 0) return "text-rose-600 dark:text-rose-400 font-medium";
-  if (pct < 25) return "text-amber-600 dark:text-amber-400";
+  if (pct <= 0) return "text-status-danger font-medium";
+  if (pct < 25) return "text-status-warning";
   return "text-muted-foreground";
 }
 
 export function T3ApplyDialog({
   t3ApplySettings = DEFAULT_POLICY,
   quotaRunning = false,
+  quotaRevision = 0,
   onUpdated,
   onClose,
   onApplied,
@@ -72,6 +74,7 @@ export function T3ApplyDialog({
   const [policy, setPolicy] = useState<T3ApplySettings>(t3ApplySettings);
   const applyingRef = useRef(false);
   const prevQuotaRunningRef = useRef(quotaRunning);
+  const prevQuotaRevisionRef = useRef(quotaRevision);
 
   useEffect(() => {
     setPolicy(t3ApplySettings);
@@ -82,11 +85,14 @@ export function T3ApplyDialog({
   }, []);
 
   useEffect(() => {
-    if (prevQuotaRunningRef.current && !quotaRunning && !appliedOutcome) {
+    const batchJustFinished = prevQuotaRunningRef.current && !quotaRunning;
+    const quotaChanged = prevQuotaRevisionRef.current !== quotaRevision;
+    prevQuotaRunningRef.current = quotaRunning;
+    prevQuotaRevisionRef.current = quotaRevision;
+    if ((batchJustFinished || quotaChanged) && !appliedOutcome) {
       loadPreview();
     }
-    prevQuotaRunningRef.current = quotaRunning;
-  }, [quotaRunning, appliedOutcome, loadPreview]);
+  }, [quotaRunning, quotaRevision, appliedOutcome, loadPreview]);
 
   useEffect(() => {
     if (appliedOutcome) return;
@@ -377,10 +383,10 @@ export function T3ApplyDialog({
         stateLabel = t.t3Apply.badgeKeepActive;
       } else if (acc.currentlyLinked) {
         stateLabel = `↺ ${t.t3Apply.badgeResume}`;
-        stateToneClass = "font-medium text-emerald-600 dark:text-emerald-400";
+        stateToneClass = "font-medium text-status-success";
       } else if (newEntries.has(acc.id)) {
         stateLabel = `+ ${t.t3Apply.newEntry}`;
-        stateToneClass = "font-medium text-emerald-600 dark:text-emerald-400";
+        stateToneClass = "font-medium text-status-success";
       }
     } else if (mode === "paused") {
       stateLabel = t.t3Apply.badgePausedOld;
@@ -396,7 +402,7 @@ export function T3ApplyDialog({
         type="button"
         variant="outline"
         size="sm"
-        disabled={busy || quotaRunning}
+        disabled={busy}
         title={pinTooltip}
         aria-label={pinTooltip}
         onClick={() => void togglePin(acc, false)}
@@ -414,7 +420,7 @@ export function T3ApplyDialog({
         type="button"
         variant="ghost"
         size="sm"
-        disabled={busy || quotaRunning}
+        disabled={busy}
         title={pinTooltip}
         aria-label={pinTooltip}
         onClick={() => void togglePin(acc, true)}
@@ -496,7 +502,7 @@ export function T3ApplyDialog({
                 <div className="flex items-start gap-2.5">
                   <CheckCircle2
                     aria-hidden="true"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-status-success"
                   />
                   <div className="min-w-0 space-y-1.5">
                     <p className="font-medium text-foreground">
@@ -610,6 +616,10 @@ export function T3ApplyDialog({
                 </Select>
               </div>
 
+              {quotaRunning && (
+                <Notice variant="info">{t.t3Apply.blockedWhileRefreshing}</Notice>
+              )}
+
               {loading && !plan && (
                 <p role="status" className="text-muted-foreground">
                   {t.loading}
@@ -641,7 +651,7 @@ export function T3ApplyDialog({
                         {plan.selected.map((acc, index) => renderAccountRow(acc, index + 1, "selected"))}
                       </ol>
                       {hasFallbackLowOrPartial && (
-                        <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
                           {interpolate(t.t3Apply.lowFallbackNotice, { percent: planMinQuota })}
                         </p>
                       )}
@@ -651,7 +661,7 @@ export function T3ApplyDialog({
                   {activeToDeactivate.length > 0 && (
                     <section className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                        <h4 className="text-xs font-medium text-foreground">
                           {t.t3Apply.remove}
                         </h4>
                         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -727,7 +737,7 @@ export function T3ApplyDialog({
                 <Button
                   type="button"
                   variant="brand"
-                  disabled={busy || quotaRunning}
+                  disabled={busy}
                   onClick={() => void apply()}
                 >
                   {applying && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}

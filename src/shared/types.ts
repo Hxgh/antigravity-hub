@@ -131,6 +131,9 @@ export interface PublicAccount {
   tokenPreview: string;
   projectId?: string | null;
   tokenExpiry?: string | null;
+  lastTokenRefreshAt?: string | null;
+  tokenIdleDays?: number | null;
+  needsTokenKeepAlive?: boolean;
   quota?: QuotaSnapshot | null;
   availableModels: AccountModelInfo[];
   lastProbe?: ProbeResult | null;
@@ -203,6 +206,8 @@ export interface PublicAppSettings {
   autoRefreshOnEnter: boolean;
   autoRefreshIntervalMinutes: number;
   closeToTray: boolean;
+  toggleShortcut?: string | null;
+  autoResolveShortcutConflict?: boolean;
   t3Apply: T3ApplySettings;
   globalProxy: GlobalProxySettings;
   savedProxies: string[];
@@ -210,6 +215,33 @@ export interface PublicAppSettings {
   hasDefaultOauthClientSecret: boolean;
   defaultOauthClientSecretPreview?: string | null;
   webServer: WebServerConfig;
+}
+
+export interface ShortcutCheckResult {
+  input: string;
+  normalized?: string | null;
+  valid: boolean;
+  available: boolean;
+  conflict: boolean;
+  conflictSource?: string | null;
+  conflictReason?: string | null;
+  suggestedShortcut?: string | null;
+  message: string;
+}
+
+export interface ToggleShortcutStatus {
+  configuredShortcut?: string | null;
+  activeShortcut?: string | null;
+  enabled: boolean;
+  registered: boolean;
+  autoResolveConflict: boolean;
+  paused: boolean;
+  conflict: boolean;
+  conflictSource?: string | null;
+  conflictReason?: string | null;
+  suggestedShortcut?: string | null;
+  resolvedFromShortcut?: string | null;
+  message: string;
 }
 
 export interface T3InstanceSummary {
@@ -251,6 +283,8 @@ export interface DashboardSnapshot {
   webServer: WebServerStatus;
   quotaJob?: QuotaJobSnapshot | null;
   probeJob?: ProbeJobSnapshot | null;
+  activeSingleQuotas?: Record<string, QuotaAccountProgressStatus>;
+  activeSingleProbes?: Record<string, ProbeAccountProgressStatus>;
   commonProbeModel?: string;
 }
 
@@ -341,6 +375,9 @@ export type AccountQuotaUpdate = Pick<PublicAccount,
   | "hasAccessToken"
   | "tokenPreview"
   | "tokenExpiry"
+  | "lastTokenRefreshAt"
+  | "tokenIdleDays"
+  | "needsTokenKeepAlive"
   | "quota"
   | "availableModels"
   | "updatedAt"
@@ -357,7 +394,7 @@ export type BatchRefreshProgressEvent = {
   | { status: "error"; account?: AccountQuotaUpdate }
 );
 
-export type QuotaJobScope = "single" | "selected" | "all" | "enter";
+export type QuotaJobScope = "single" | "selected" | "all" | "enter" | "keep_alive";
 
 export type QuotaAccountProgressStatus = "queued" | "usage" | "models" | "done" | "error";
 

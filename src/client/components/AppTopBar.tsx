@@ -23,6 +23,7 @@ import { cn } from "../lib/utils";
 interface AppTopBarProps {
   isDesktop: boolean;
   refreshLabel: string;
+  refreshTooltip?: string;
   refreshDisabled: boolean;
   refreshSpinning: boolean;
   t3ApplyLabel: string;
@@ -36,6 +37,7 @@ interface AppTopBarProps {
 export function AppTopBar({
   isDesktop,
   refreshLabel,
+  refreshTooltip,
   refreshDisabled,
   refreshSpinning,
   t3ApplyLabel,
@@ -87,18 +89,24 @@ export function AppTopBar({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="ah-icon-btn solid lg"
+                className={cn(
+                  "ah-icon-btn solid lg",
+                  refreshDisabled && "cursor-default",
+                  refreshDisabled && !refreshSpinning && "opacity-40"
+                )}
                 aria-label={refreshLabel}
-                disabled={refreshDisabled}
+                aria-disabled={refreshDisabled || undefined}
                 aria-busy={refreshSpinning}
-                onClick={onRefresh}
+                onClick={() => {
+                  if (!refreshDisabled) onRefresh();
+                }}
               >
                 <IconRefresh
                   className={cn(refreshSpinning && "motion-safe:animate-spin")}
                 />
               </button>
             </TooltipTrigger>
-            <TooltipContent>{refreshLabel}</TooltipContent>
+            <TooltipContent>{refreshTooltip ?? refreshLabel}</TooltipContent>
           </Tooltip>
 
           <Tooltip>

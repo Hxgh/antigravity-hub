@@ -10,6 +10,18 @@ pub const DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES: u64 = 15;
 pub const AUTO_REFRESH_INTERVAL_MINUTES_RANGE: std::ops::RangeInclusive<u64> = 1..=1440;
 pub const DEFAULT_PROBE_MODEL: &str = "gemini-4-hydrogen";
 pub const DEFAULT_PROBE_PROMPT: &str = "Reply exactly: OK";
+pub const DEFAULT_TOKEN_KEEP_ALIVE_DAYS: u64 = 30;
+pub const DEFAULT_TOGGLE_SHORTCUT: &str = "CommandOrControl+Option+A";
+pub const FALLBACK_TOGGLE_SHORTCUTS: &[&str] = &[
+    "CommandOrControl+Option+A",
+    "CommandOrControl+Shift+A",
+    "Control+Option+A",
+    "CommandOrControl+Option+H",
+    "CommandOrControl+Shift+H",
+    "Control+Option+Space",
+    "Option+Shift+A",
+    "Control+Shift+A",
+];
 
 /// Normalizes variant suffixes (`-xhigh`, `-high`, `-medium`, `-low`, `-thinking`) to a canonical base model slug.
 pub fn base_model_slug(id: &str) -> String {
@@ -68,6 +80,27 @@ pub const ACCENT_PALETTE: &[&str] = &[
     "#38BDF8", // Glacier
     "#F472B6", // Flamingo
 ];
+
+/// Canonical comparison key for account emails.
+/// Gmail and Googlemail ignore dots in the local-part and share the same mailbox domain,
+/// whereas all other providers keep exact local-part matching.
+pub fn canonical_email_key(email: &str) -> String {
+    let trimmed = email.trim().to_ascii_lowercase();
+    let Some((local, domain)) = trimmed.rsplit_once('@') else {
+        return trimmed;
+    };
+    if domain == "gmail.com" || domain == "googlemail.com" {
+        let nodot: String = local.chars().filter(|&ch| ch != '.').collect();
+        return format!("{nodot}@gmail.com");
+    }
+    trimmed
+}
+
+pub fn emails_match(a: &str, b: &str) -> bool {
+    let ka = canonical_email_key(a);
+    let kb = canonical_email_key(b);
+    !ka.is_empty() && ka == kb
+}
 
 pub fn default_account_name(email: &str, preferred: Option<&str>) -> String {
     if let Some(p) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
@@ -310,6 +343,8 @@ pub struct OAuthMaterial {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -467,6 +502,12 @@ pub struct PublicAccount {
     pub token_preview: String,
     pub project_id: Option<String>,
     pub token_expiry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_token_refresh_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_idle_days: Option<u64>,
+    #[serde(default)]
+    pub needs_token_keep_alive: bool,
     pub quota: Option<QuotaSnapshot>,
     pub available_models: Vec<AccountModelInfo>,
     pub last_probe: Option<ProbeResult>,
@@ -613,6 +654,10 @@ pub struct AppSettings {
     pub auto_refresh_interval_minutes: u64,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_toggle_shortcut")]
+    pub toggle_shortcut: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_resolve_shortcut_conflict: bool,
     #[serde(default)]
     pub t3_apply: T3ApplySettings,
     pub global_proxy: GlobalProxySettings,
@@ -624,6 +669,10 @@ pub struct AppSettings {
     pub default_oauth_client_secret: Option<String>,
     #[serde(default)]
     pub web_server: WebServerConfig,
+}
+
+fn default_toggle_shortcut() -> Option<String> {
+    Some(DEFAULT_TOGGLE_SHORTCUT.to_string())
 }
 
 fn default_auto_refresh_interval_minutes() -> u64 {
@@ -652,6 +701,10 @@ pub struct PublicAppSettings {
     pub auto_refresh_on_enter: bool,
     pub auto_refresh_interval_minutes: u64,
     pub close_to_tray: bool,
+    #[serde(default = "default_toggle_shortcut")]
+    pub toggle_shortcut: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_resolve_shortcut_conflict: bool,
     #[serde(default)]
     pub t3_apply: T3ApplySettings,
     pub global_proxy: GlobalProxySettings,
@@ -660,6 +713,47 @@ pub struct PublicAppSettings {
     pub has_default_oauth_client_secret: bool,
     pub default_oauth_client_secret_preview: Option<String>,
     pub web_server: WebServerConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutCheckResult {
+    pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized: Option<String>,
+    pub valid: bool,
+    pub available: bool,
+    pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_shortcut: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleShortcutStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_shortcut: Option<String>,
+    pub enabled: bool,
+    pub registered: bool,
+    pub auto_resolve_conflict: bool,
+    pub paused: bool,
+    pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from_shortcut: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -818,6 +912,8 @@ pub enum QuotaJobScope {
     Selected,
     All,
     Enter,
+    #[serde(rename = "keep_alive")]
+    KeepAlive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1010,6 +1106,12 @@ pub struct AccountQuotaUpdate {
     pub has_access_token: bool,
     pub token_preview: String,
     pub token_expiry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_token_refresh_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_idle_days: Option<u64>,
+    #[serde(default)]
+    pub needs_token_keep_alive: bool,
     pub quota: Option<QuotaSnapshot>,
     pub available_models: Vec<AccountModelInfo>,
     pub updated_at: String,
