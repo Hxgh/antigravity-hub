@@ -72,6 +72,7 @@ import { BatchProbeModal, ProbeModal } from "./components/ProbeModal";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { StatusBar, type StatusBarItem } from "./components/StatusBar";
 import { T3ApplyDialog } from "./components/T3ApplyDialog";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { WebAuthGate } from "./components/WebAuthGate";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
@@ -112,6 +113,7 @@ import {
   type AccountSortKey,
   type SortDirection,
 } from "./lib/account-sort";
+import { installDesktopHardening } from "./lib/desktop-hardening";
 import { interpolate, useI18n } from "./lib/i18n";
 import { detectHostPlatform } from "./lib/platform";
 import {
@@ -121,6 +123,7 @@ import {
   resolveTargetSummaries,
   type TargetId,
 } from "./lib/targets";
+import { startUpdaterLifecycle, useUpdaterState } from "./lib/updater";
 import { useUiPrefs } from "./lib/ui-prefs";
 import { cn } from "./lib/utils";
 import { maskUrlCredentials } from "./lib/format";
@@ -213,8 +216,10 @@ export function App() {
   const toastSeqRef = useRef(0);
   const [showImport, setShowImport] = useState(false);
   const [showT3Apply, setShowT3Apply] = useState(false);
+  const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [exportTarget, setExportTarget] = useState<{ ids: string[]; email?: string } | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsSection | null>(null);
+  const updateState = useUpdaterState();
   const [accountModal, setAccountModal] = useState<{
     section: "base" | "t3";
     account: PublicAccount;
@@ -277,6 +282,23 @@ export function App() {
       timers.clear();
     };
   }, []);
+
+  useEffect(() => installDesktopHardening(isDesktop), [isDesktop]);
+
+  useEffect(() => {
+    return startUpdaterLifecycle(isDesktop, {
+      onAvailable: (version) => {
+        showToast(
+          interpolate(latestMessagesRef.current.toasts.updateAvailableToast, { version })
+        );
+      },
+      onReady: (version) => {
+        showToast(
+          interpolate(latestMessagesRef.current.toasts.updateReadyToast, { version })
+        );
+      },
+    });
+  }, [isDesktop, showToast]);
 
   const clearQuotaFeedbackTimer = useCallback((accountId: string) => {
     const timer = quotaFeedbackTimersRef.current.get(accountId);
@@ -1691,6 +1713,8 @@ export function App() {
         refreshSpinning={quotaRunning}
         t3ApplyLabel={t3ApplyLabel}
         t3ApplyDisabled={false}
+        updateState={updateState}
+        onOpenUpdate={() => setShowUpdateDialog(true)}
         onOpenImport={() => setShowImport(true)}
         onRefresh={() => void runQuotaRefresh(topbarRefreshIds, topbarRefreshScope)}
         onOpenT3Apply={() => setShowT3Apply(true)}
@@ -2199,6 +2223,7 @@ export function App() {
           settings={settings}
           environment={env}
           webServer={webServer}
+          updateState={updateState}
           initialTab={settingsTab}
           onClose={() => setSettingsTab(null)}
           onSaved={(msg) => {
@@ -2208,6 +2233,18 @@ export function App() {
           onUpdated={() => {
             void reloadDashboard();
           }}
+          onNotice={(msg) => showToast(msg)}
+          onOpenUpdate={() => {
+            setSettingsTab(null);
+            setShowUpdateDialog(true);
+          }}
+        />
+      )}
+
+      {showUpdateDialog && (
+        <UpdateDialog
+          state={updateState}
+          onClose={() => setShowUpdateDialog(false)}
         />
       )}
 

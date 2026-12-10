@@ -6,9 +6,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+use tauri::{AppHandle, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
 
 use crate::fs_safe::{ensure_dir_0700, write_file_atomic_0600, write_json_atomic_0600};
+
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1120;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 740;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSizeInfo {
+    pub width: u32,
+    pub height: u32,
+    pub default_width: u32,
+    pub default_height: u32,
+    pub maximized: bool,
+    pub is_default: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,7 +111,10 @@ impl WindowStateTracker {
     }
 
     pub fn capture(&self, win: &WebviewWindow, persist: bool) {
-        if win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
+        if !win.is_visible().unwrap_or(false)
+            || win.is_minimized().unwrap_or(false)
+            || win.is_fullscreen().unwrap_or(false)
+        {
             return;
         }
         let maximized = win.is_maximized().unwrap_or(false);
@@ -141,6 +158,49 @@ impl WindowStateTracker {
             save_window_state(&self.data_dir, &next);
         }
     }
+}
+
+pub fn build_window_size_info(width: u32, height: u32, maximized: bool) -> WindowSizeInfo {
+    let is_default = !maximized
+        && width.abs_diff(DEFAULT_WINDOW_WIDTH) <= 2
+        && height.abs_diff(DEFAULT_WINDOW_HEIGHT) <= 2;
+    WindowSizeInfo {
+        width,
+        height,
+        default_width: DEFAULT_WINDOW_WIDTH,
+        default_height: DEFAULT_WINDOW_HEIGHT,
+        maximized,
+        is_default,
+    }
+}
+
+pub fn read_window_size_info(win: &WebviewWindow) -> Result<WindowSizeInfo, String> {
+    let maximized = win.is_maximized().unwrap_or(false);
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let inner = win
+        .inner_size()
+        .map_err(|e| format!("无法获取窗口尺寸: {e}"))?;
+    let logical = inner.to_logical::<u32>(scale);
+    Ok(build_window_size_info(logical.width, logical.height, maximized))
+}
+
+pub fn reset_window_to_default(
+    win: &WebviewWindow,
+    tracker: &WindowStateTracker,
+) -> Result<WindowSizeInfo, String> {
+    if win.is_maximized().unwrap_or(false) {
+        let _ = win.unmaximize();
+    }
+    win.set_size(Size::Logical(LogicalSize::new(
+        f64::from(DEFAULT_WINDOW_WIDTH),
+        f64::from(DEFAULT_WINDOW_HEIGHT),
+    )))
+    .map_err(|e| format!("重置窗口尺寸失败: {e}"))?;
+    let _ = win.center();
+    #[cfg(target_os = "macos")]
+    crate::macos_window::refresh_window_chrome(win);
+    tracker.capture(win, true);
+    read_window_size_info(win)
 }
 
 const SINGLE_INSTANCE_MAGIC: &str = "FOCUS:dev.antigravity.hub";
@@ -198,4 +258,26 @@ pub fn spawn_single_instance_focus_loop(listener: TcpListener, app: AppHandle) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_size_info_detects_default_bounds_and_maximized() {
+        let exact = build_window_size_info(1120, 740, false);
+        assert!(exact.is_default);
+        assert_eq!(exact.default_width, 1120);
+        assert_eq!(exact.default_height, 740);
+
+        let within_rounding = build_window_size_info(1121, 739, false);
+        assert!(within_rounding.is_default);
+
+        let maxed = build_window_size_info(1120, 740, true);
+        assert!(!maxed.is_default);
+
+        let resized = build_window_size_info(1280, 860, false);
+        assert!(!resized.is_default);
+    }
 }

@@ -5,6 +5,7 @@ import type {
   AccountTier,
   AuthLoginResult,
   AuthStatusResult,
+  AutoStartStatus,
   BatchAccountActionResult,
   CliSyncResponse,
   CreatedWebDeviceResult,
@@ -36,9 +37,11 @@ import type {
   T3SyncResponse,
   T3ToggleResponse,
   ToggleShortcutStatus,
+  UpdateState,
   WebPairingResult,
   WebServerConfig,
   WebServerStatus,
+  WindowSizeInfo,
 } from "@shared/types";
 
 const WEB_SESSION_STORAGE_KEY = "ah.web.sessionToken";
@@ -742,4 +745,131 @@ export function setToggleShortcutPaused(paused: boolean): Promise<ToggleShortcut
     throw new Error("Global shortcuts are managed from the Desktop host.");
   }
   return invoke<ToggleShortcutStatus>("set_toggle_shortcut_paused", { paused });
+}
+
+export function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve("");
+  }
+  return invoke<string>("get_app_version");
+}
+
+export function getUpdateState(): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve({ status: "idle" });
+  }
+  return invoke<UpdateState>("get_update_state");
+}
+
+export function checkForUpdate(silent = false): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve({ status: "idle" });
+  }
+  return invoke<UpdateState>("check_for_update", { silent });
+}
+
+export function downloadUpdate(): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    throw new Error("Updates are only available in the Desktop app.");
+  }
+  return invoke<UpdateState>("download_update");
+}
+
+export function pauseUpdateDownload(): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    throw new Error("Updates are only available in the Desktop app.");
+  }
+  return invoke<UpdateState>("pause_update_download");
+}
+
+export function cancelUpdateDownload(): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    throw new Error("Updates are only available in the Desktop app.");
+  }
+  return invoke<UpdateState>("cancel_update_download");
+}
+
+export function installUpdate(): Promise<UpdateState> {
+  if (!isTauriRuntime()) {
+    throw new Error("Updates are only available in the Desktop app.");
+  }
+  return invoke<UpdateState>("install_update");
+}
+
+export function openReleaseUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("open_release_url", { url });
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+  return Promise.resolve();
+}
+
+export function subscribeUpdateState(onState: (state: UpdateState) => void): () => void {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  let active = true;
+  let unlisten: (() => void) | undefined;
+  void import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<UpdateState>("update-state", (event) => {
+      if (active) onState(event.payload);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    })
+  );
+  return () => {
+    active = false;
+    unlisten?.();
+  };
+}
+
+export function getAutoStartStatus(): Promise<AutoStartStatus> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve({ supported: false, enabled: false });
+  }
+  return invoke<AutoStartStatus>("get_autostart_status");
+}
+
+export function setAutoStartEnabled(enabled: boolean): Promise<AutoStartStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("Launch at login is managed from the Desktop host.");
+  }
+  return invoke<AutoStartStatus>("set_autostart_enabled", { enabled });
+}
+
+export function getWindowSizeInfo(): Promise<WindowSizeInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error("Window controls are managed from the Desktop host.");
+  }
+  return invoke<WindowSizeInfo>("get_window_size_info");
+}
+
+export function resetWindowSize(): Promise<WindowSizeInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error("Window controls are managed from the Desktop host.");
+  }
+  return invoke<WindowSizeInfo>("reset_window_size");
+}
+
+export function subscribeWindowSizeChanged(onChange: (info: WindowSizeInfo) => void): () => void {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  let active = true;
+  let unlisten: (() => void) | undefined;
+  void import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<WindowSizeInfo>("window-size-changed", (event) => {
+      if (active) onChange(event.payload);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    })
+  );
+  return () => {
+    active = false;
+    unlisten?.();
+  };
 }

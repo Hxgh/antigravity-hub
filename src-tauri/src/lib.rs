@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod agy_runner;
+pub mod autostart;
 pub mod commands;
 pub mod fs_safe;
 pub mod http_bridge;
@@ -14,6 +15,7 @@ pub mod store;
 mod t3_apply;
 pub mod t3_sync;
 pub mod tray;
+pub mod update;
 pub mod web_server;
 pub mod window_state;
 
@@ -88,6 +90,9 @@ pub fn run() {
         return;
     };
 
+    let autostart_boot = autostart::launched_via_autostart();
+    autostart::reconcile_if_enabled(&data_dir);
+
     let initial_close_to_tray = store::load_or_init_settings(&data_dir)
         .map(|s| s.close_to_tray)
         .unwrap_or(true);
@@ -120,8 +125,10 @@ pub fn run() {
         .manage(service)
         .manage(runtime_state)
         .manage(ShortcutRuntimeState::default())
+        .manage(update::ManagerState::default())
         .setup(move |app| {
             let _ = tray::setup_tray(app.handle(), initial_close_to_tray);
+            update::spawn_startup_cache_cleanup(app.handle().clone());
 
             let hook_handle = app.handle().clone();
             setup_service.set_settings_updated_hook(Arc::new(move |updated| {
@@ -140,8 +147,26 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 macos_window::configure_window(&main_win);
                 restore_window_state(&main_win, &data_dir);
-                let _ = main_win.show();
-                let _ = main_win.set_focus();
+                if autostart_boot {
+                    if initial_close_to_tray {
+                        let _ = main_win.close();
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = app
+                                .handle()
+                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        }
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = app.handle().hide();
+                        }
+                        let _ = main_win.hide();
+                    }
+                } else {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                }
             }
 
             let handle = app.handle().clone();
@@ -180,9 +205,13 @@ pub fn run() {
             if let Some(webview_win) = window.app_handle().get_webview_window("main") {
                 match event {
                     WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                        #[cfg(target_os = "macos")]
                         if matches!(event, WindowEvent::Resized(_)) {
+                            #[cfg(target_os = "macos")]
                             macos_window::refresh_window_chrome(&webview_win);
+                            if let Ok(size_info) = crate::window_state::read_window_size_info(&webview_win) {
+                                use tauri::Emitter;
+                                let _ = webview_win.emit("window-size-changed", size_info);
+                            }
                         }
                         event_tracker.capture(&webview_win, true);
                     }
@@ -243,6 +272,18 @@ pub fn run() {
             commands::check_toggle_shortcut,
             commands::resolve_toggle_shortcut,
             commands::set_toggle_shortcut_paused,
+            commands::get_app_version,
+            commands::open_release_url,
+            commands::get_update_state,
+            commands::check_for_update,
+            commands::download_update,
+            commands::pause_update_download,
+            commands::cancel_update_download,
+            commands::install_update,
+            commands::get_autostart_status,
+            commands::set_autostart_enabled,
+            commands::get_window_size_info,
+            commands::reset_window_size,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

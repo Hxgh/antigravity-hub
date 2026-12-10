@@ -30,11 +30,15 @@ function walkFiles(relDir, extensions) {
 }
 
 function stripCommentsAndTests(rsSource) {
+  if (/^\s*#!\[cfg\(test\)\]/m.test(rsSource)) {
+    return "";
+  }
   const testIdx = rsSource.indexOf("#[cfg(test)]");
   return testIdx === -1 ? rsSource : rsSource.slice(0, testIdx);
 }
 
-// 1. Official Antigravity compliance: forbid direct outbound HTTP client & OAuth crates in Rust.
+// 1. Official Antigravity compliance: forbid direct outbound HTTP client & OAuth crates in Rust
+//    (except reqwest in src-tauri/Cargo.toml scoped strictly to src-tauri/src/update/ GitHub self-update).
 {
   const cargoToml = readText("src-tauri/Cargo.toml");
   const pkgNameMatch = cargoToml.match(/^\s*name\s*=\s*"([^"]+)"/m);
@@ -43,7 +47,6 @@ function stripCommentsAndTests(rsSource) {
     fail("no-rust-http-client", "Unable to read [package].name from src-tauri/Cargo.toml");
   }
   const bannedCrates = [
-    "reqwest",
     "ureq",
     "hyper",
     "hyper-util",
@@ -124,7 +127,7 @@ function stripCommentsAndTests(rsSource) {
 //    unauthorized subprocess execution, polling timers, and unsafe bare fs::write.
 const rustSrcFiles = walkFiles("src-tauri/src", new Set([".rs"]));
 const forbiddenBackendPatterns = [
-  ["no-rust-http-client", /\b(?:reqwest|ureq|surf|isahc|attohttpc|minreq|oauth2)::/],
+  ["no-rust-http-client", /\b(?:ureq|surf|isahc|attohttpc|minreq|oauth2)::/],
   ["no-direct-google-api", /cloudcode-pa\.googleapis\.com/i],
   ["no-direct-google-api", /oauth2\.googleapis\.com/i],
   ["no-direct-google-api", /googleapis\.com\/(?:oauth2|v\d)/i],
@@ -135,10 +138,25 @@ const forbiddenBackendPatterns = [
   ["no-bare-fs-write", /\bfs::write\s*\(/],
 ];
 
+const allowedUpdaterCommands = new Set([
+  "\"codesign\"",
+  "\"tar\"",
+  "\"hdiutil\"",
+  "\"ditto\"",
+  "\"xattr\"",
+  "\"plutil\"",
+  "\"/bin/sh\"",
+]);
+
 let totalManualProbeCalls = 0;
 
 for (const file of rustSrcFiles) {
   const prod = stripCommentsAndTests(readText(file));
+  const inSelfUpdater = file.startsWith("src-tauri/src/update/");
+
+  if (!inSelfUpdater && /\breqwest::/.test(prod)) {
+    fail("no-rust-http-client", `${file} uses reqwest outside src-tauri/src/update/`);
+  }
 
   for (const [rule, pattern] of forbiddenBackendPatterns) {
     if (pattern.test(prod)) {
@@ -146,7 +164,7 @@ for (const file of rustSrcFiles) {
     }
   }
 
-  // Only agy_runner.rs (for agy) and commands.rs (OS URL opener) may spawn subprocesses.
+  // Only agy_runner.rs (for agy), commands.rs ("open"), and update/ (bundle install & verify tools) may spawn subprocesses.
   for (const match of prod.matchAll(/Command::new\s*\(([^)]+)\)/g)) {
     const arg = match[1].trim();
     const allowedAgy =
@@ -155,7 +173,9 @@ for (const file of rustSrcFiles) {
     const allowedBrowserOpener =
       file === "src-tauri/src/commands.rs" &&
       arg === "\"open\"";
-    if (!allowedAgy && !allowedBrowserOpener) {
+    const allowedUpdaterTool =
+      inSelfUpdater && allowedUpdaterCommands.has(arg);
+    if (!allowedAgy && !allowedBrowserOpener && !allowedUpdaterTool) {
       fail("restricted-subprocess", `${file} spawns disallowed Command::new(${arg})`);
     }
   }
@@ -285,10 +305,13 @@ for (const file of frontendFiles) {
     }
   }
 
-  // Any setInterval in frontend may only update UI clock state, never trigger quota/probe calls.
+  // Any setInterval in frontend may only update UI clock state, or schedule GitHub release self-update checks in updater.ts.
   for (const match of src.matchAll(/\bsetInterval\s*\(([\s\S]{0,200})\)/g)) {
     const snippet = match[1];
-    if (/(?:refresh|quota|probe|fetch|invoke)/i.test(snippet)) {
+    const allowedSelfUpdater =
+      file === "src/client/lib/updater.ts" &&
+      !/\b(?:quota|probe|refresh|accounts|agy)\b/i.test(snippet);
+    if (!allowedSelfUpdater && /(?:refresh|quota|probe|fetch|invoke)/i.test(snippet)) {
       fail("no-background-polling", `${file} schedules periodic polling inside setInterval: ${snippet.trim()}`);
     }
   }

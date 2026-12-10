@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 
-use tauri::{ipc::Channel, AppHandle, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
 use crate::adapters::MAX_IMPORT_BYTES;
 use crate::http_bridge::{start_embedded_web_server, stop_embedded_web_server};
@@ -219,13 +219,11 @@ pub async fn cancel_official_login(
     state.cancel_official_login(&input.session_id).await
 }
 
-#[tauri::command]
-pub async fn open_external_url(url: String) -> Result<(), String> {
-    let valid = crate::agy_runner::validate_google_oauth_authorize_url(&url)?;
+fn open_validated_url_in_browser(valid: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(&valid)
+            .arg(valid)
             .spawn()
             .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
         Ok(())
@@ -235,6 +233,18 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
         let _ = valid;
         Err("仅支持在 macOS 桌面端打开系统浏览器".to_string())
     }
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let valid = crate::agy_runner::validate_google_oauth_authorize_url(&url)?;
+    open_validated_url_in_browser(&valid)
+}
+
+#[tauri::command]
+pub async fn open_release_url(url: String) -> Result<(), String> {
+    let valid = crate::update::resolve::validate_release_url(&url)?;
+    open_validated_url_in_browser(&valid)
 }
 
 #[tauri::command]
@@ -478,4 +488,116 @@ pub async fn revoke_all_web_devices(
     state: State<'_, AppService>,
 ) -> Result<WebServerStatus, String> {
     state.revoke_all_web_devices().await
+}
+
+#[tauri::command]
+pub async fn get_app_version() -> Result<String, String> {
+    Ok(crate::update::current_version_str().to_string())
+}
+
+#[tauri::command]
+pub async fn get_update_state(
+    mgr: State<'_, crate::update::ManagerState>,
+) -> Result<crate::update::UpdateState, String> {
+    Ok(mgr.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn check_for_update(
+    app: AppHandle,
+    mgr: State<'_, crate::update::ManagerState>,
+    silent: Option<bool>,
+) -> Result<crate::update::UpdateState, String> {
+    Ok(crate::update::check_for_update(&app, &mgr, silent.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+pub async fn download_update(
+    app: AppHandle,
+    mgr: State<'_, crate::update::ManagerState>,
+) -> Result<crate::update::UpdateState, String> {
+    crate::update::start_download(&app, &mgr).await
+}
+
+#[tauri::command]
+pub async fn pause_update_download(
+    mgr: State<'_, crate::update::ManagerState>,
+) -> Result<crate::update::UpdateState, String> {
+    Ok(mgr.pause_download().await)
+}
+
+#[tauri::command]
+pub async fn cancel_update_download(
+    app: AppHandle,
+    mgr: State<'_, crate::update::ManagerState>,
+) -> Result<crate::update::UpdateState, String> {
+    let dir = crate::update::updates_dir(&app).ok();
+    Ok(mgr.cancel_download(dir.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    mgr: State<'_, crate::update::ManagerState>,
+) -> Result<crate::update::UpdateState, String> {
+    crate::update::install_ready_update(&app, &mgr).await
+}
+
+#[tauri::command]
+pub async fn get_autostart_status(
+    runtime: State<'_, crate::tray::DesktopRuntimeState>,
+) -> Result<crate::autostart::AutoStartStatus, String> {
+    Ok(crate::autostart::get_status(&runtime.data_dir))
+}
+
+#[tauri::command]
+pub async fn set_autostart_enabled(
+    runtime: State<'_, crate::tray::DesktopRuntimeState>,
+    enabled: bool,
+) -> Result<crate::autostart::AutoStartStatus, String> {
+    crate::autostart::set_enabled(&runtime.data_dir, enabled)
+}
+
+async fn run_on_main_window<F>(
+    app: &AppHandle,
+    f: F,
+) -> Result<crate::window_state::WindowSizeInfo, String>
+where
+    F: FnOnce(tauri::WebviewWindow, AppHandle) -> Result<crate::window_state::WindowSizeInfo, String>
+        + Send
+        + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let res = match handle.get_webview_window("main") {
+            Some(win) => f(win, handle),
+            None => Err("主窗口当前未打开".to_string()),
+        };
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("调度主线程窗口操作失败: {e}"))?;
+    rx.await
+        .map_err(|_| "主线程窗口操作已取消".to_string())?
+}
+
+#[tauri::command]
+pub async fn get_window_size_info(
+    app: AppHandle,
+) -> Result<crate::window_state::WindowSizeInfo, String> {
+    run_on_main_window(&app, |win, _| crate::window_state::read_window_size_info(&win)).await
+}
+
+#[tauri::command]
+pub async fn reset_window_size(
+    app: AppHandle,
+    runtime: State<'_, crate::tray::DesktopRuntimeState>,
+) -> Result<crate::window_state::WindowSizeInfo, String> {
+    let tracker = runtime.tracker.clone();
+    let info = run_on_main_window(&app, move |win, _| {
+        crate::window_state::reset_window_to_default(&win, &tracker)
+    })
+    .await?;
+    let _ = app.emit("window-size-changed", &info);
+    Ok(info)
 }

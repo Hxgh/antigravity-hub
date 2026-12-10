@@ -189,6 +189,7 @@ export function ShortcutField({
           ref={recorderRef}
           type="button"
           disabled={disabled}
+          data-shortcut-recording={isRecording ? "true" : undefined}
           aria-label={t.modals.toggleShortcutLabel}
           onClick={startRecording}
           onBlur={stopRecording}

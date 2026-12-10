@@ -604,3 +604,94 @@ export interface OfficialLoginCompleteResult {
   t3Resynced: boolean;
   cliDefaultUpdated: boolean;
 }
+
+export type UpdateErrorStage = "check" | "download" | "verify" | "install";
+
+export type UpdateState =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "up_to_date"; current: string; checkedAt: number }
+  | {
+      status: "available";
+      current: string;
+      version: string;
+      tag: string;
+      notes: string;
+      publishedAt?: string | null;
+      releaseUrl: string;
+      assetName: string;
+      totalBytes: number;
+    }
+  | {
+      status: "downloading";
+      current: string;
+      version: string;
+      tag: string;
+      notes: string;
+      publishedAt?: string | null;
+      releaseUrl: string;
+      assetName: string;
+      downloadedBytes: number;
+      totalBytes: number;
+    }
+  | {
+      status: "paused";
+      current: string;
+      version: string;
+      tag: string;
+      notes: string;
+      publishedAt?: string | null;
+      releaseUrl: string;
+      assetName: string;
+      downloadedBytes: number;
+      totalBytes: number;
+    }
+  | {
+      status: "ready";
+      current: string;
+      version: string;
+      tag: string;
+      notes: string;
+      publishedAt?: string | null;
+      releaseUrl: string;
+      assetName: string;
+      totalBytes: number;
+    }
+  | {
+      status: "installing";
+      current: string;
+      version: string;
+      tag: string;
+      notes: string;
+      publishedAt?: string | null;
+      releaseUrl: string;
+      assetName: string;
+    }
+  | {
+      status: "error";
+      current: string;
+      stage: UpdateErrorStage;
+      message: string;
+      version?: string | null;
+      tag?: string | null;
+      notes?: string | null;
+      publishedAt?: string | null;
+      releaseUrl?: string | null;
+      downloadedBytes?: number | null;
+      totalBytes?: number | null;
+    };
+
+export interface AutoStartStatus {
+  supported: boolean;
+  enabled: boolean;
+  reason?: string | null;
+}
+
+export interface WindowSizeInfo {
+  width: number;
+  height: number;
+  defaultWidth: number;
+  defaultHeight: number;
+  maximized: boolean;
+  isDefault: boolean;
+}

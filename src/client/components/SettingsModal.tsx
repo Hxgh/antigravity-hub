@@ -1,28 +1,41 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
+  ExternalLink,
   Globe,
+  Info,
   KeyRound,
   Laptop,
   Loader2,
+  RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Wrench,
 } from "lucide-react";
 import type {
   AuthorizedDeviceInfo,
+  AutoStartStatus,
   EnvironmentStatus,
   PublicAppSettings,
+  UpdateState,
   WebServerStatus,
+  WindowSizeInfo,
 } from "@shared/types";
 import {
   createWebDevice,
   createWebPairingLink,
+  getAppVersion,
+  getAutoStartStatus,
+  getWindowSizeInfo,
   isTauriRuntime,
   logoutWebSession,
+  resetWindowSize,
   revokeAllWebDevices,
   revokeWebDevice,
   rotateWebDeviceKey,
+  setAutoStartEnabled,
   startWebServer,
   stopWebServer,
+  subscribeWindowSizeChanged,
   syncDefaultsFromT3,
   updateSettings,
   updateWebServerConfig,
@@ -30,6 +43,13 @@ import {
 import { copyTextToClipboard } from "../lib/clipboard";
 import { interpolate, useI18n } from "../lib/i18n";
 import { DEFAULT_TOGGLE_SHORTCUT, formatShortcutReadable } from "../lib/shortcut";
+import {
+  getUpdatePercent,
+  isActionableUpdateState,
+  openUpdateReleaseUrl,
+  RELEASES_PAGE_URL,
+  triggerUpdateCheck,
+} from "../lib/updater";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import {
@@ -51,7 +71,7 @@ import {
 import { IntegrationsSection } from "./settings/IntegrationsSection";
 import { WebAccessSection } from "./settings/WebAccessSection";
 
-export type SettingsSection = "general" | "integrations" | "web" | "devices";
+export type SettingsSection = "general" | "integrations" | "web" | "devices" | "about";
 
 type SettingsPendingConfirm =
   | { kind: "revoke_device"; device: AuthorizedDeviceInfo }
@@ -88,10 +108,13 @@ interface SettingsModalProps {
   settings: PublicAppSettings;
   environment: EnvironmentStatus;
   webServer: WebServerStatus;
+  updateState?: UpdateState;
   initialTab?: SettingsSection;
   onClose: () => void;
   onSaved: (msg: string) => void;
   onUpdated: () => void;
+  onNotice?: (msg: string) => void;
+  onOpenUpdate?: () => void;
 }
 
 function stripUrlToken(rawUrl: string): string {
@@ -109,10 +132,13 @@ export function SettingsModal({
   settings,
   environment,
   webServer,
+  updateState = { status: "idle" },
   initialTab = "general",
   onClose,
   onSaved,
   onUpdated,
+  onNotice,
+  onOpenUpdate,
 }: SettingsModalProps) {
   const { t } = useI18n();
   const isDesktop = isTauriRuntime();
@@ -127,12 +153,14 @@ export function SettingsModal({
     integrations: null,
     web: null,
     devices: null,
+    about: null,
   });
   const mobileNavRefs = useRef<Record<SettingsSection, HTMLButtonElement | null>>({
     general: null,
     integrations: null,
     web: null,
     devices: null,
+    about: null,
   });
   const scrollLockUntilRef = useRef<number>(0);
   const confirmTriggerRef = useRef<HTMLElement | null>(null);
@@ -173,6 +201,9 @@ export function SettingsModal({
   const newDeviceInputRef = useRef<HTMLInputElement>(null);
   const [revealedKey, setRevealedKey] = useState<RevealedDeviceKey | null>(null);
 
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [autoStart, setAutoStart] = useState<AutoStartStatus | null>(null);
+  const [windowSize, setWindowSize] = useState<WindowSizeInfo | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<SettingsPendingConfirm | null>(null);
@@ -181,6 +212,33 @@ export function SettingsModal({
     copyRequestRef.current += 1;
     window.clearTimeout(copyTimeoutRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    void getAppVersion()
+      .then((ver) => {
+        if (active && ver) setAppVersion(ver);
+      })
+      .catch(() => {});
+    void getAutoStartStatus()
+      .then((status) => {
+        if (active) setAutoStart(status);
+      })
+      .catch(() => {});
+    void getWindowSizeInfo()
+      .then((info) => {
+        if (active) setWindowSize(info);
+      })
+      .catch(() => {});
+    const unlistenResize = subscribeWindowSizeChanged((info) => {
+      if (active) setWindowSize(info);
+    });
+    return () => {
+      active = false;
+      unlistenResize();
+    };
+  }, [isDesktop]);
 
   const savedQuotaConcurrency = savedSettings.quotaConcurrency ?? 3;
   const parsedConcurrency = Number(quotaConcurrency);
@@ -317,12 +375,12 @@ export function SettingsModal({
     if (!container) return;
 
     if (container.scrollTop + container.clientHeight >= container.scrollHeight - 12) {
-      setActiveSection("devices");
+      setActiveSection("about");
       return;
     }
 
     const activationY = container.scrollTop + 48;
-    const order: SettingsSection[] = ["general", "integrations", "web", "devices"];
+    const order: SettingsSection[] = ["general", "integrations", "web", "devices", "about"];
     let nextActive: SettingsSection = "general";
     for (const key of order) {
       const el = sectionRefs.current[key];
@@ -645,7 +703,60 @@ export function SettingsModal({
     { key: "integrations", label: t.modals.settingsNavIntegrations, icon: Wrench },
     { key: "web", label: t.modals.settingsNavWeb, icon: Globe },
     { key: "devices", label: t.modals.settingsNavDevices, icon: Laptop },
+    { key: "about", label: t.modals.settingsNavAbout, icon: Info },
   ];
+
+  async function handleToggleAutoStart(nextEnabled: boolean) {
+    if (!isDesktop || busyAction) return;
+    setError(null);
+    setBusyAction("autostart");
+    try {
+      const updated = await setAutoStartEnabled(nextEnabled);
+      setAutoStart(updated);
+      onNotice?.(
+        updated.enabled ? t.toasts.autoStartEnabled : t.toasts.autoStartDisabled
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleResetWindowSize() {
+    if (!isDesktop || busyAction) return;
+    setError(null);
+    setBusyAction("resetWindowSize");
+    try {
+      const info = await resetWindowSize();
+      setWindowSize(info);
+      onNotice?.(t.modals.windowSizeResetDone);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleManualUpdateCheck() {
+    if (!isDesktop || busyAction) return;
+    setError(null);
+    setBusyAction("checkUpdate");
+    try {
+      const res = await triggerUpdateCheck(false);
+      if (res.status === "available" || res.status === "ready") {
+        onOpenUpdate?.();
+      } else if (res.status === "up_to_date") {
+        onNotice?.(interpolate(t.toasts.updateUpToDateToast, { version: res.current }));
+      } else if (res.status === "error") {
+        setError(res.message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   const cleanLocalUrl = ws.localUrl ? stripUrlToken(ws.localUrl) : null;
   const cleanLanUrl = ws.lanUrl ? stripUrlToken(ws.lanUrl) : null;
@@ -842,18 +953,84 @@ export function SettingsModal({
                     </SettingRow>
 
                     {isDesktop && (
-                      <SettingRow
-                        title={t.modals.shortcutAutoResolveLabel}
-                        description={t.modals.shortcutAutoResolveHint}
-                        titleControl={
-                          <Switch
-                            checked={autoResolveShortcut}
-                            disabled={Boolean(busyAction)}
-                            aria-label={t.modals.shortcutAutoResolveLabel}
-                            onCheckedChange={setAutoResolveShortcut}
-                          />
-                        }
-                      />
+                      <>
+                        <SettingRow
+                          title={t.modals.shortcutAutoResolveLabel}
+                          description={t.modals.shortcutAutoResolveHint}
+                          titleControl={
+                            <Switch
+                              checked={autoResolveShortcut}
+                              disabled={Boolean(busyAction)}
+                              aria-label={t.modals.shortcutAutoResolveLabel}
+                              onCheckedChange={setAutoResolveShortcut}
+                            />
+                          }
+                        />
+
+                        <SettingRow
+                          title={t.modals.autoStartLabel}
+                          description={
+                            autoStart && !autoStart.supported
+                              ? autoStart.reason ?? t.modals.autoStartUnsupported
+                              : t.modals.autoStartHint
+                          }
+                          titleControl={
+                            <Switch
+                              checked={Boolean(autoStart?.enabled)}
+                              disabled={
+                                Boolean(busyAction) || !autoStart || !autoStart.supported
+                              }
+                              aria-label={t.modals.autoStartLabel}
+                              onCheckedChange={(checked) => void handleToggleAutoStart(checked)}
+                            />
+                          }
+                        />
+
+                        <SettingRow
+                          title={t.modals.windowSizeLabel}
+                          description={
+                            windowSize
+                              ? windowSize.maximized
+                                ? interpolate(t.modals.windowSizeMaximized, {
+                                    width: windowSize.defaultWidth,
+                                    height: windowSize.defaultHeight,
+                                  })
+                                : interpolate(t.modals.windowSizeCurrent, {
+                                    width: windowSize.width,
+                                    height: windowSize.height,
+                                  })
+                              : interpolate(t.modals.windowSizeCurrent, {
+                                  width: 1120,
+                                  height: 740,
+                                })
+                          }
+                        >
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5 text-xs"
+                            disabled={
+                              Boolean(busyAction) || !windowSize || windowSize.isDefault
+                            }
+                            onClick={() => void handleResetWindowSize()}
+                          >
+                            {busyAction === "resetWindowSize" ? (
+                              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {busyAction === "resetWindowSize"
+                                ? t.modals.windowSizeResetting
+                                : interpolate(t.modals.windowSizeReset, {
+                                    width: windowSize?.defaultWidth ?? 1120,
+                                    height: windowSize?.defaultHeight ?? 740,
+                                  })}
+                            </span>
+                          </Button>
+                        </SettingRow>
+                      </>
                     )}
 
                     <SettingRow
@@ -1033,6 +1210,128 @@ export function SettingsModal({
                   }
                   onSignOutWeb={() => void signOutWeb()}
                 />
+
+                <section
+                  ref={(el) => {
+                    sectionRefs.current.about = el;
+                  }}
+                  className="space-y-3"
+                >
+                  <SettingHeader title={t.modals.settingsNavAbout} />
+
+                  <SettingGroup>
+                    <SettingRow
+                      title={`${t.appName}${appVersion ? ` v${appVersion}` : "current" in updateState && updateState.current ? ` v${updateState.current}` : ""}`}
+                      description={(() => {
+                        if (!isDesktop) return t.modals.aboutWebNotice;
+                        if (updateState.status === "checking") return t.modals.updateChecking;
+                        if (updateState.status === "up_to_date") {
+                          const ts = new Date(updateState.checkedAt * 1000).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          });
+                          return `${t.modals.updateUpToDate} · ${interpolate(t.modals.updateLastChecked, { time: ts })}`;
+                        }
+                        if (updateState.status === "available") {
+                          return interpolate(t.modals.updateAvailableTitle, {
+                            version: updateState.version,
+                          });
+                        }
+                        if (updateState.status === "downloading") {
+                          return interpolate(t.modals.updateBadgeDownloading, {
+                            pct: getUpdatePercent(updateState),
+                          });
+                        }
+                        if (updateState.status === "paused") {
+                          return interpolate(t.modals.updateBadgePaused, {
+                            pct: getUpdatePercent(updateState),
+                          });
+                        }
+                        if (updateState.status === "ready") {
+                          return interpolate(t.modals.updateReadyTitle, {
+                            version: updateState.version,
+                          });
+                        }
+                        if (updateState.status === "installing") {
+                          return interpolate(t.modals.updateInstallingTitle, {
+                            version: updateState.version,
+                          });
+                        }
+                        if (updateState.status === "error") {
+                          return updateState.message;
+                        }
+                        return undefined;
+                      })()}
+                    >
+                      {isDesktop && (
+                        isActionableUpdateState(updateState) && onOpenUpdate ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="gap-1.5 text-xs"
+                            onClick={onOpenUpdate}
+                          >
+                            <span>
+                              {updateState.status === "available"
+                                ? t.modals.updateDownload
+                                : updateState.status === "paused"
+                                  ? t.modals.updateResume
+                                  : updateState.status === "ready"
+                                    ? t.modals.updateInstall
+                                    : updateState.status === "downloading"
+                                      ? interpolate(t.modals.updateBadgeDownloading, {
+                                          pct: getUpdatePercent(updateState),
+                                        })
+                                      : t.modals.updateRetry}
+                            </span>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5 text-xs"
+                            disabled={
+                              Boolean(busyAction) || updateState.status === "checking"
+                            }
+                            onClick={() => void handleManualUpdateCheck()}
+                          >
+                            <RefreshCw
+                              className={cn(
+                                "h-3.5 w-3.5",
+                                (busyAction === "checkUpdate" ||
+                                  updateState.status === "checking") &&
+                                  "motion-safe:animate-spin"
+                              )}
+                            />
+                            <span>
+                              {busyAction === "checkUpdate" ||
+                              updateState.status === "checking"
+                                ? t.modals.updateChecking
+                                : t.modals.updateCheck}
+                            </span>
+                          </Button>
+                        )
+                      )}
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t.modals.aboutReleaseNotesLink}
+                      description={RELEASES_PAGE_URL}
+                    >
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="gap-1.5 text-xs"
+                        onClick={() => void openUpdateReleaseUrl(RELEASES_PAGE_URL)}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{t.modals.updateOpenRelease}</span>
+                      </Button>
+                    </SettingRow>
+                  </SettingGroup>
+                </section>
               </div>
             </div>
           </div>

@@ -6,7 +6,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::window_state::{restore_window_state, WindowStateTracker};
+use crate::window_state::{
+    restore_window_state, WindowStateTracker, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
+};
 
 pub const MAIN_TRAY_ID: &str = "main-tray";
 
@@ -77,10 +79,14 @@ pub fn sync_tray_preference(app: &AppHandle, close_to_tray: bool) {
     });
 }
 
-pub fn request_explicit_quit(app: &AppHandle) {
+pub fn mark_explicit_quit<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(runtime) = app.try_state::<DesktopRuntimeState>() {
         runtime.explicit_quit.store(true, Ordering::SeqCst);
     }
+}
+
+pub fn request_explicit_quit(app: &AppHandle) {
+    mark_explicit_quit(app);
     app.exit(0);
 }
 
@@ -151,7 +157,7 @@ fn open_or_focus_main_window_on_main_thread(handle: &AppHandle) {
         WebviewUrl::App("index.html".into()),
     )
     .title("")
-    .inner_size(1120.0, 740.0)
+    .inner_size(f64::from(DEFAULT_WINDOW_WIDTH), f64::from(DEFAULT_WINDOW_HEIGHT))
     .min_inner_size(420.0, 540.0)
     .center()
     .resizable(true)
