@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -36,7 +37,14 @@ pub fn current_platform() -> PlatformKind {
     {
         PlatformKind::DarwinAarch64
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        PlatformKind::WindowsX86_64
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     {
         PlatformKind::Unsupported
     }
@@ -131,8 +139,7 @@ pub fn current_version() -> Result<semver::Version, String> {
 
 pub fn parse_semver(raw: &str) -> Result<semver::Version, String> {
     let normalized = raw.trim().trim_start_matches(['v', 'V']);
-    semver::Version::parse(normalized)
-        .map_err(|e| format!("版本号解析失败 ({raw}): {e}"))
+    semver::Version::parse(normalized).map_err(|e| format!("版本号解析失败 ({raw}): {e}"))
 }
 
 pub fn validate_release_url(raw: &str) -> Result<String, String> {
@@ -296,11 +303,7 @@ pub fn parse_sha256_sums(raw: &str) -> HashMap<String, String> {
             continue;
         };
         let filename = rest.trim().trim_start_matches('*');
-        let base_name = filename
-            .rsplit('/')
-            .next()
-            .unwrap_or(filename)
-            .trim();
+        let base_name = filename.rsplit('/').next().unwrap_or(filename).trim();
         if is_valid_sha256(hash) && !base_name.is_empty() {
             map.insert(base_name.to_string(), hash.to_ascii_lowercase());
         }
@@ -369,6 +372,29 @@ fn select_platform_entries(mac_signed: bool) -> Vec<(&'static str, BundleKind)> 
             ("darwin-aarch64-unsigned-dmg", BundleKind::MacDmg),
             ("darwin-aarch64-dmg", BundleKind::MacDmg),
         ]
+    }
+}
+
+fn select_platform_entries_for(
+    kind: PlatformKind,
+    mac_signed: bool,
+) -> Vec<(&'static str, BundleKind)> {
+    match kind {
+        PlatformKind::DarwinAarch64 => select_platform_entries(mac_signed),
+        PlatformKind::WindowsX86_64 => vec![
+            ("windows-x86_64", BundleKind::WindowsNsis),
+            ("windows-x86_64-msi", BundleKind::WindowsMsi),
+        ],
+        PlatformKind::Unsupported => Vec::new(),
+    }
+}
+
+fn expected_asset_extension(kind: BundleKind) -> &'static str {
+    match kind {
+        BundleKind::MacAppTarGz => ".app.tar.gz",
+        BundleKind::MacDmg => ".dmg",
+        BundleKind::WindowsNsis => ".exe",
+        BundleKind::WindowsMsi => ".msi",
     }
 }
 
@@ -441,6 +467,7 @@ pub async fn resolve_candidate(
         release_base,
         api_base,
         current,
+        kind,
         mac_signed,
         allow_prerelease,
         endpoints.allow_insecure_localhost,
@@ -455,6 +482,7 @@ pub async fn resolve_candidate(
                 client,
                 api_base,
                 current,
+                kind,
                 mac_signed,
                 allow_prerelease,
                 endpoints.allow_insecure_localhost,
@@ -469,6 +497,7 @@ pub async fn resolve_candidate(
                         client,
                         release_base,
                         current,
+                        kind,
                         mac_signed,
                         endpoints.allow_insecure_localhost,
                     )
@@ -492,6 +521,7 @@ async fn try_resolve_latest_json(
     release_base: &str,
     api_base: &str,
     current: &semver::Version,
+    kind: PlatformKind,
     mac_signed: bool,
     allow_prerelease: bool,
     allow_insecure_localhost: bool,
@@ -518,12 +548,9 @@ async fn try_resolve_latest_json(
     }
 
     let mut chosen: Option<(BundleKind, &LatestPlatform, String)> = None;
-    for (key, bundle_kind) in select_platform_entries(mac_signed) {
+    for (key, bundle_kind) in select_platform_entries_for(kind, mac_signed) {
         if let Some(entry) = manifest.platforms.get(key) {
-            let expected_ext = match bundle_kind {
-                BundleKind::MacAppTarGz => ".app.tar.gz",
-                BundleKind::MacDmg => ".dmg",
-            };
+            let expected_ext = expected_asset_extension(bundle_kind);
             if is_allowed_update_url(&entry.url, allow_insecure_localhost)
                 && is_valid_sha256(&entry.sha256)
             {
@@ -539,7 +566,7 @@ async fn try_resolve_latest_json(
     }
 
     let Some((bundle_kind, entry, asset_name)) = chosen else {
-        return Err("latest.json 中缺少匹配的 macOS 安装包元数据".to_string());
+        return Err("latest.json 中缺少匹配的当前平台安装包元数据".to_string());
     };
 
     let tag = manifest
@@ -585,7 +612,29 @@ async fn try_resolve_latest_json(
     }))
 }
 
-fn match_asset_preference(name: &str, ver_str: &str, mac_signed: bool) -> Option<(u8, BundleKind)> {
+fn match_asset_preference(
+    name: &str,
+    ver_str: &str,
+    kind: PlatformKind,
+    mac_signed: bool,
+) -> Option<(u8, BundleKind)> {
+    if matches!(kind, PlatformKind::WindowsX86_64) {
+        let lower = name.to_ascii_lowercase();
+        if !lower.contains(&ver_str.to_ascii_lowercase()) {
+            return None;
+        }
+        if lower.ends_with("_x64-setup.exe") || lower.ends_with("_x86_64-setup.exe") {
+            return Some((0, BundleKind::WindowsNsis));
+        }
+        if lower.ends_with("_x64_en-us.msi")
+            || lower.ends_with("_x64_en_us.msi")
+            || lower.ends_with("_x86_64_en-us.msi")
+            || lower.ends_with("_x86_64_en_us.msi")
+        {
+            return Some((1, BundleKind::WindowsMsi));
+        }
+        return None;
+    }
     let signed_tar = format!("{ASSET_PREFIX}{ver_str}_macos-arm64.app.tar.gz");
     let unsigned_tar = format!("{ASSET_PREFIX}{ver_str}_macos-arm64-unsigned.app.tar.gz");
     let signed_dmg = format!("{ASSET_PREFIX}{ver_str}_macos-arm64.dmg");
@@ -632,6 +681,7 @@ async fn try_resolve_github_api(
     client: &reqwest::Client,
     api_base: &str,
     current: &semver::Version,
+    kind: PlatformKind,
     mac_signed: bool,
     allow_prerelease: bool,
     allow_insecure_localhost: bool,
@@ -688,7 +738,8 @@ async fn try_resolve_github_api(
     let ver_str = target_ver.to_string();
     let mut ranked: BTreeMap<u8, (BundleKind, &GhAsset, String)> = BTreeMap::new();
     for asset in &latest_rel.assets {
-        let Some((rank, kind)) = match_asset_preference(&asset.name, &ver_str, mac_signed) else {
+        let Some((rank, kind)) = match_asset_preference(&asset.name, &ver_str, kind, mac_signed)
+        else {
             continue;
         };
         if !is_allowed_update_url(&asset.browser_download_url, allow_insecure_localhost) {
@@ -700,7 +751,7 @@ async fn try_resolve_github_api(
     }
 
     let Some((_, (kind, asset, sha256))) = ranked.into_iter().next() else {
-        return Err("Release 缺少匹配的带校验 macOS 安装包".to_string());
+        return Err("Release 缺少匹配的带校验当前平台安装包".to_string());
     };
 
     let notes = merge_notes_from_releases(&releases, current, &target_ver, allow_prerelease)
@@ -709,7 +760,12 @@ async fn try_resolve_github_api(
         .html_url
         .clone()
         .filter(|u| is_allowed_update_url(u, allow_insecure_localhost))
-        .unwrap_or_else(|| format!("{DEFAULT_RELEASE_BASE}/releases/tag/{}", latest_rel.tag_name));
+        .unwrap_or_else(|| {
+            format!(
+                "{DEFAULT_RELEASE_BASE}/releases/tag/{}",
+                latest_rel.tag_name
+            )
+        });
 
     Ok(Some(UpdateCandidate {
         version: ver_str,
@@ -729,6 +785,7 @@ async fn try_resolve_github_html(
     client: &reqwest::Client,
     release_base: &str,
     current: &semver::Version,
+    kind: PlatformKind,
     mac_signed: bool,
     allow_insecure_localhost: bool,
 ) -> Result<Option<UpdateCandidate>, String> {
@@ -775,17 +832,19 @@ async fn try_resolve_github_html(
     let ver_str = target_ver.to_string();
     let mut ranked: BTreeMap<u8, (BundleKind, String, String)> = BTreeMap::new();
     for (name, sha) in &sums {
-        let Some((rank, kind)) = match_asset_preference(name, &ver_str, mac_signed) else {
+        let Some((rank, kind)) = match_asset_preference(name, &ver_str, kind, mac_signed) else {
             continue;
         };
         if !expanded_html.is_empty() && !expanded_html.contains(name) {
             continue;
         }
-        ranked.entry(rank).or_insert((kind, name.clone(), sha.clone()));
+        ranked
+            .entry(rank)
+            .or_insert((kind, name.clone(), sha.clone()));
     }
 
     let Some((_, (kind, asset_name, sha256))) = ranked.into_iter().next() else {
-        return Err("HTML 回退未找到匹配的 macOS 安装包".to_string());
+        return Err("HTML 回退未找到匹配的当前平台安装包".to_string());
     };
 
     let download_url = format!("{release_base}/releases/download/{tag}/{asset_name}");
@@ -816,5 +875,41 @@ fn extract_tag_from_url(url: &Url) -> Option<String> {
         None
     } else {
         Some(raw.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_release_assets_prefer_nsis_then_msi() {
+        assert_eq!(
+            match_asset_preference(
+                "antigravity-hub_0.2.0_x64-setup.exe",
+                "0.2.0",
+                PlatformKind::WindowsX86_64,
+                false,
+            ),
+            Some((0, BundleKind::WindowsNsis))
+        );
+        assert_eq!(
+            match_asset_preference(
+                "antigravity-hub_0.2.0_x64_en-US.msi",
+                "0.2.0",
+                PlatformKind::WindowsX86_64,
+                false,
+            ),
+            Some((1, BundleKind::WindowsMsi))
+        );
+        assert_eq!(
+            match_asset_preference(
+                "antigravity-hub_0.2.0_macos-arm64.dmg",
+                "0.2.0",
+                PlatformKind::WindowsX86_64,
+                false,
+            ),
+            None
+        );
     }
 }

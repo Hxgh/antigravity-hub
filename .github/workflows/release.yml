@@ -24,8 +24,118 @@ permissions:
   contents: read
 
 jobs:
+  windows-release:
+    name: Windows 10/11 (x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check source privacy & archive cleanliness
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-public.mjs
+          archive_dir="$(mktemp -d)"
+          trap 'rm -rf "$archive_dir"' EXIT
+          git archive HEAD | tar -x -C "$archive_dir"
+          node scripts/check-public.mjs --tree "$archive_dir"
+
+      - name: Check compliance invariants
+        shell: bash
+        run: node scripts/check-compliance.mjs
+
+      - name: Compute release metadata
+        id: info
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            pkg_ver="$(awk -F'"' '/^version =/{print $2; exit}' src-tauri/Cargo.toml)"
+            tag="v${pkg_ver}-build.${RUN_NUMBER}"
+          fi
+          version="${tag#v}"
+          bundle_version=""
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            bundle_version="$version"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "bundle_version=$bundle_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        shell: bash
+        run: npm install --global pnpm@11.24.0
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install 1.90.0 --profile minimal
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Sync app version
+        if: steps.info.outputs.bundle_version != ''
+        shell: bash
+        env:
+          BUNDLE_VERSION: ${{ steps.info.outputs.bundle_version }}
+        run: node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.version=process.env.BUNDLE_VERSION;fs.writeFileSync(p,JSON.stringify(c,null,2)+'\\n');"
+
+      - name: Build Windows installers
+        shell: bash
+        run: pnpm tauri build --ci --bundles nsis,msi
+
+      - name: Collect Windows release artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.info.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $nsis = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "Missing NSIS installer artifact" }
+          Copy-Item -LiteralPath $nsis.FullName "dist-release/antigravity-hub_${env:VERSION}_x64-setup.exe"
+          $msi = Get-ChildItem -Path src-tauri/target/release/bundle/msi -Filter "*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "Missing MSI installer artifact" }
+          Copy-Item -LiteralPath $msi.FullName "dist-release/antigravity-hub_${env:VERSION}_x64_en-US.msi"
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows-x64
+          path: dist-release/*
+
   macos-release:
     name: macOS 15+ (Apple Silicon)
+    needs: windows-release
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -148,6 +258,12 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12"
 
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-windows-x64
+          path: dist-release
+
       - name: Generate checksums, latest.json & release body
         env:
           TAG: ${{ steps.info.outputs.tag }}
@@ -195,6 +311,9 @@ jobs:
             'darwin-aarch64-unsigned': '_macos-arm64-unsigned.app.tar.gz',
             'darwin-aarch64-dmg': '_macos-arm64.dmg',
             'darwin-aarch64-unsigned-dmg': '_macos-arm64-unsigned.dmg',
+            'windows-x86_64': '_x64-setup.exe',
+            'windows-x86_64-nsis': '_x64-setup.exe',
+            'windows-x86_64-msi': '_x64_en-US.msi',
           };
           for (const [k, suffix] of Object.entries(map)) {
             const item = pick(suffix);
@@ -215,6 +334,7 @@ jobs:
             "### Downloads" \
             "" \
             "- **macOS 15+ (Apple Silicon)**: \`*-macos-arm64*.dmg\` / \`*-macos-arm64*.app.tar.gz\`" \
+            "- **Windows 10/11 (x64)**: \`*_x64-setup.exe\` / \`*_x64_en-US.msi\`" \
             "" \
             "Verify checksums against \`SHA256SUMS.txt\`." \
             "" \

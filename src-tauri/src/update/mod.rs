@@ -24,6 +24,7 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformKind {
     DarwinAarch64,
+    WindowsX86_64,
     Unsupported,
 }
 
@@ -31,6 +32,8 @@ pub enum PlatformKind {
 pub enum BundleKind {
     MacAppTarGz,
     MacDmg,
+    WindowsNsis,
+    WindowsMsi,
 }
 
 #[derive(Debug, Clone)]
@@ -373,7 +376,11 @@ pub fn cleanup_stale_cache_in_dir(dir: &Path, current: &semver::Version) {
             }
             continue;
         }
-        if name.ends_with(".app.tar.gz") || name.ends_with(".dmg") {
+        if name.ends_with(".app.tar.gz")
+            || name.ends_with(".dmg")
+            || name.ends_with(".exe")
+            || name.ends_with(".msi")
+        {
             if let Some(ver) = extract_asset_version(name) {
                 if ver <= *current {
                     let _ = std::fs::remove_file(&path);

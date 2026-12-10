@@ -942,9 +942,18 @@ export function App() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("os-macos", hostPlatform === "macos");
+    root.classList.toggle("os-windows", hostPlatform === "windows");
+    root.classList.toggle("os-desktop", hostPlatform !== "web");
     root.classList.toggle("os-web", hostPlatform === "web");
     return () => {
-      root.classList.remove("os-macos", "os-web", "is-fullscreen", "is-unfocused");
+      root.classList.remove(
+        "os-macos",
+        "os-windows",
+        "os-desktop",
+        "os-web",
+        "is-fullscreen",
+        "is-unfocused"
+      );
     };
   }, [hostPlatform]);
 

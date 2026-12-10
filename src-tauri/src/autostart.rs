@@ -7,6 +7,8 @@ use crate::fs_safe::{ensure_dir_0700, write_file_atomic_0600};
 
 pub const AUTOSTART_FLAG: &str = "--autostart";
 pub const LAUNCH_AGENT_LABEL: &str = "dev.antigravity.hub";
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_VALUE: &str = "Antigravity Hub";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +40,7 @@ pub fn write_preference(data_dir: &Path, enabled: bool) -> Result<(), String> {
     write_file_atomic_0600(&preference_path(data_dir), value.as_bytes())
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn is_valid_bundle_exe(exe: &Path) -> bool {
     let s = exe.to_string_lossy();
     if s.contains("/target/") || s.starts_with("/Volumes/") || s.contains("/AppTranslocation/") {
@@ -61,6 +64,20 @@ pub fn is_valid_bundle_exe(exe: &Path) -> bool {
     app_dir.extension().and_then(|v| v.to_str()) == Some("app")
 }
 
+#[cfg(target_os = "windows")]
+fn windows_exe_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = crate::update::install::strip_windows_verbatim_prefix(exe);
+    let normalized = exe
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if normalized.contains("/target/") || !exe.is_file() {
+        return None;
+    }
+    Some(exe)
+}
+
 #[cfg(target_os = "macos")]
 fn bundle_exe_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
@@ -71,7 +88,7 @@ fn bundle_exe_path() -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 fn bundle_exe_path() -> Option<PathBuf> {
     None
 }
@@ -86,11 +103,12 @@ fn launch_agent_path() -> Option<PathBuf> {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 fn launch_agent_path() -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn escape_xml(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -98,6 +116,7 @@ fn escape_xml(input: &str) -> String {
         .replace('>', "&gt;")
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn render_launch_agent_plist(exe_path: &Path) -> String {
     let escaped_exe = escape_xml(&exe_path.to_string_lossy());
     format!(
@@ -121,7 +140,7 @@ pub fn render_launch_agent_plist(exe_path: &Path) -> String {
 }
 
 pub fn get_status(data_dir: &Path) -> AutoStartStatus {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = data_dir;
         AutoStartStatus {
@@ -151,10 +170,23 @@ pub fn get_status(data_dir: &Path) -> AutoStartStatus {
             reason: None,
         }
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        let pref = read_preference(data_dir);
+        let registry_exists = windows_run_command().is_some();
+        AutoStartStatus {
+            supported: windows_exe_path().is_some(),
+            enabled: pref && registry_exists,
+            reason: windows_exe_path().is_none().then_some(
+                "仅打包后的 Antigravity Hub.exe（非开发构建）支持配置开机自启动".to_string(),
+            ),
+        }
+    }
 }
 
 pub fn set_enabled(data_dir: &Path, enabled: bool) -> Result<AutoStartStatus, String> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = (data_dir, enabled);
         Err("当前平台不支持开机自启动".to_string())
@@ -167,20 +199,36 @@ pub fn set_enabled(data_dir: &Path, enabled: bool) -> Result<AutoStartStatus, St
 
         if enabled {
             let exe = bundle_exe_path().ok_or_else(|| {
-                "请先将 Antigravity Hub.app 安装到「应用程序」目录后再开启开机自启动"
-                    .to_string()
+                "请先将 Antigravity Hub.app 安装到「应用程序」目录后再开启开机自启动".to_string()
             })?;
             let content = render_launch_agent_plist(&exe);
             write_file_atomic_0600(&plist_path, content.as_bytes())?;
             write_preference(data_dir, true)?;
         } else {
             if plist_path.exists() {
-                fs::remove_file(&plist_path)
-                    .map_err(|e| format!("移除 LaunchAgent 失败: {e}"))?;
+                fs::remove_file(&plist_path).map_err(|e| format!("移除 LaunchAgent 失败: {e}"))?;
             }
             write_preference(data_dir, false)?;
         }
 
+        Ok(get_status(data_dir))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let key = windows_run_key()?;
+        if enabled {
+            let exe = windows_exe_path().ok_or_else(|| {
+                "请先安装打包后的 Antigravity Hub.exe，再开启开机自启动".to_string()
+            })?;
+            let command = format!("\"{}\" {}", exe.display(), AUTOSTART_FLAG);
+            key.set_value(WINDOWS_RUN_VALUE, &command)
+                .map_err(|e| format!("写入 Windows 开机启动项失败: {e}"))?;
+            write_preference(data_dir, true)?;
+        } else {
+            let _ = key.delete_value(WINDOWS_RUN_VALUE);
+            write_preference(data_dir, false)?;
+        }
         Ok(get_status(data_dir))
     }
 }
@@ -209,8 +257,45 @@ pub fn reconcile_if_enabled(data_dir: &Path) {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        #[cfg(target_os = "windows")]
+        {
+            if !read_preference(data_dir) {
+                return;
+            }
+            let Some(exe) = windows_exe_path() else {
+                return;
+            };
+            if let Ok(key) = windows_run_key() {
+                let desired = format!("\"{}\" {}", exe.display(), AUTOSTART_FLAG);
+                let current = key
+                    .get_value::<String, _>(WINDOWS_RUN_VALUE)
+                    .unwrap_or_default();
+                if current != desired {
+                    let _ = key.set_value(WINDOWS_RUN_VALUE, &desired);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
         let _ = data_dir;
     }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_run_key() -> Result<winreg::RegKey, String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map(|(key, _)| key)
+        .map_err(|e| format!("打开 Windows 开机启动注册表失败: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_run_command() -> Option<String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .ok()?;
+    key.get_value(WINDOWS_RUN_VALUE).ok()
 }
 
 #[cfg(test)]

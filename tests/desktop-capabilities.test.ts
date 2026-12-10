@@ -10,6 +10,7 @@ import {
   shouldBlockDesktopShortcut,
 } from "../src/client/lib/desktop-hardening";
 import { I18nProvider, MESSAGES } from "../src/client/lib/i18n";
+import { detectDesktopPlatform } from "../src/client/lib/platform";
 import { ThemeProvider } from "../src/client/lib/theme";
 import {
   formatUpdateBytes,
@@ -81,6 +82,16 @@ describe("desktop hardening", () => {
     expect(shouldAllowContextMenuTarget(inputEl)).toBe(true);
     expect(shouldAllowContextMenuTarget(divEl)).toBe(false);
     expect(shouldAllowContextMenuTarget(null)).toBe(false);
+  });
+});
+
+describe("desktop platform detection", () => {
+  it("distinguishes macOS, Windows, and other desktop WebViews", () => {
+    expect(detectDesktopPlatform("MacIntel")).toBe("macos");
+    expect(detectDesktopPlatform("Win32")).toBe("windows");
+    expect(detectDesktopPlatform("Windows NT 10.0; Win64; x64")).toBe("windows");
+    expect(detectDesktopPlatform("Linux x86_64")).toBe("desktop");
+    expect(detectDesktopPlatform(null)).toBe("desktop");
   });
 });
 

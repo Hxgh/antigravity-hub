@@ -77,3 +77,70 @@ jobs:
 
       - name: Build macOS app (Apple Silicon, macOS 15+)
         run: bash scripts/build-macos.sh --unsigned --skip-install
+
+  windows:
+    name: Windows 10/11 (x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        shell: bash
+        run: npm install --global pnpm@11.24.0
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Check source privacy
+        shell: bash
+        run: pnpm check:privacy
+
+      - name: Check compliance invariants
+        shell: bash
+        run: pnpm check:compliance
+
+      - name: Check TypeScript
+        shell: bash
+        run: pnpm typecheck
+
+      - name: Test frontend
+        shell: bash
+        run: pnpm test:web
+
+      - name: Build frontend
+        shell: bash
+        run: pnpm build
+
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install 1.90.0 --profile minimal --component clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Lint Rust
+        shell: bash
+        run: cargo +1.90.0 clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test Rust
+        shell: bash
+        run: cargo +1.90.0 test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows installers
+        shell: bash
+        run: pnpm tauri build --ci --bundles nsis,msi

@@ -228,7 +228,16 @@ fn open_validated_url_in_browser(valid: &str) -> Result<(), String> {
             .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler"])
+            .arg(valid)
+            .spawn()
+            .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = valid;
         Err("仅支持在 macOS 桌面端打开系统浏览器".to_string())

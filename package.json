@@ -1,6 +1,6 @@
 {
   "name": "t3-antigravity-manager",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Local-only Tauri v2 desktop manager and proxy configurator for T3 Code and official Antigravity CLI (agy).",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "tauri": "tauri",
     "build:app": "tauri build",
     "build:macos": "bash scripts/build-macos.sh --unsigned --dmg",
+    "build:windows": "tauri build --bundles nsis,msi",
     "typecheck": "tsc --noEmit",
     "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "check:privacy": "node scripts/check-public.mjs",

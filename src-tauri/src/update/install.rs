@@ -7,7 +7,9 @@ use std::os::unix::process::CommandExt;
 
 use serde::Deserialize;
 
-use super::resolve::{app_bundle_for_exe, inspect_bundle_codesign, parse_semver};
+#[cfg(target_os = "macos")]
+use super::resolve::app_bundle_for_exe;
+use super::resolve::{inspect_bundle_codesign, parse_semver};
 use super::{BundleKind, UpdateCandidate};
 
 const EXPECTED_BUNDLE_ID: &str = "dev.antigravity.hub";
@@ -36,7 +38,8 @@ pub fn current_install_target() -> Result<PathBuf, String> {
     let exe_str = exe.to_string_lossy();
     if exe_str.contains("/target/") {
         return Err(
-            "当前为开发调试构建，无法执行应用内替换，请手动前往 GitHub Releases 下载安装包".to_string(),
+            "当前为开发调试构建，无法执行应用内替换，请手动前往 GitHub Releases 下载安装包"
+                .to_string(),
         );
     }
     if exe_str.starts_with("/Volumes/") {
@@ -61,11 +64,47 @@ pub fn current_install_target() -> Result<PathBuf, String> {
     Ok(app_path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn current_install_target() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("无法获取当前应用可执行文件路径: {e}"))?
+        .canonicalize()
+        .map_err(|e| format!("无法解析当前应用路径: {e}"))?;
+    let exe = strip_windows_verbatim_prefix(exe);
+    let normalized = exe
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if normalized.contains("/target/") {
+        return Err(
+            "当前为开发调试构建，无法执行应用内替换，请手动前往 GitHub Releases 下载安装包"
+                .to_string(),
+        );
+    }
+    if !exe.is_file() {
+        return Err("无法定位当前 Antigravity Hub.exe 安装文件".to_string());
+    }
+    Ok(exe)
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 pub fn current_install_target() -> Result<PathBuf, String> {
     Err("当前平台暂不支持应用内自动安装更新，请前往 GitHub Releases 手动下载".to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn verify_dir_writable(dir: &Path) -> Result<(), String> {
     let probe = dir.join(format!(".ah-write-probe-{}", uuid::Uuid::new_v4()));
     match OpenOptions::new().create_new(true).write(true).open(&probe) {
@@ -88,8 +127,7 @@ pub fn prepare_staged_bundle(
     target_app: &Path,
 ) -> Result<PreparedInstall, String> {
     let staging_root = updates_dir.join(format!("staging-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&staging_root)
-        .map_err(|e| format!("创建更新临时目录失败: {e}"))?;
+    fs::create_dir_all(&staging_root).map_err(|e| format!("创建更新临时目录失败: {e}"))?;
 
     let result = prepare_staged_inner(archive_path, candidate, &staging_root, target_app);
     if result.is_err() {
@@ -105,8 +143,7 @@ fn prepare_staged_inner(
     target_app: &Path,
 ) -> Result<PreparedInstall, String> {
     let unpack_dir = staging_root.join("unpack");
-    fs::create_dir_all(&unpack_dir)
-        .map_err(|e| format!("创建解压目录失败: {e}"))?;
+    fs::create_dir_all(&unpack_dir).map_err(|e| format!("创建解压目录失败: {e}"))?;
 
     match candidate.kind {
         BundleKind::MacAppTarGz => {
@@ -118,13 +155,15 @@ fn prepare_staged_inner(
                 .status()
                 .map_err(|e| format!("启动 tar 解压更新包失败: {e}"))?;
             if !status.success() {
-                return Err(format!("解压 .app.tar.gz 更新包失败（退出码 {:?}）", status.code()));
+                return Err(format!(
+                    "解压 .app.tar.gz 更新包失败（退出码 {:?}）",
+                    status.code()
+                ));
             }
         }
         BundleKind::MacDmg => {
             let mount_dir = staging_root.join("mnt");
-            fs::create_dir_all(&mount_dir)
-                .map_err(|e| format!("创建 DMG 挂载目录失败: {e}"))?;
+            fs::create_dir_all(&mount_dir).map_err(|e| format!("创建 DMG 挂载目录失败: {e}"))?;
             let attach = Command::new("hdiutil")
                 .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
                 .arg(&mount_dir)
@@ -165,9 +204,46 @@ fn prepare_staged_inner(
 
             copy_res?;
         }
+        BundleKind::WindowsNsis | BundleKind::WindowsMsi => {
+            let extension = match candidate.kind {
+                BundleKind::WindowsNsis => "exe",
+                BundleKind::WindowsMsi => "msi",
+                _ => unreachable!(),
+            };
+            if archive_path.extension().and_then(|s| s.to_str()) != Some(extension) {
+                return Err("Windows 更新包扩展名与清单不匹配".to_string());
+            }
+            let name = archive_path
+                .file_name()
+                .ok_or_else(|| "Windows 更新包文件名无效".to_string())?;
+            let staged = unpack_dir.join(name);
+            fs::copy(archive_path, &staged)
+                .map_err(|e| format!("复制 Windows 更新安装程序失败: {e}"))?;
+        }
     }
 
-    let staged_app = find_app_bundle(&unpack_dir)?;
+    let staged_app = match candidate.kind {
+        BundleKind::WindowsNsis | BundleKind::WindowsMsi => {
+            let expected = match candidate.kind {
+                BundleKind::WindowsNsis => "exe",
+                BundleKind::WindowsMsi => "msi",
+                _ => unreachable!(),
+            };
+            let entries = fs::read_dir(&unpack_dir)
+                .map_err(|e| format!("扫描 Windows 更新包目录失败: {e}"))?;
+            let mut installers = entries.flatten().map(|entry| entry.path()).filter(|path| {
+                path.is_file() && path.extension().and_then(|s| s.to_str()) == Some(expected)
+            });
+            let staged = installers
+                .next()
+                .ok_or_else(|| "更新包内未找到 Windows 安装程序".to_string())?;
+            if installers.next().is_some() {
+                return Err("更新包内包含多个 Windows 安装程序，已中止安装".to_string());
+            }
+            staged
+        }
+        BundleKind::MacAppTarGz | BundleKind::MacDmg => find_app_bundle(&unpack_dir)?,
+    };
     verify_staged_app(&staged_app, candidate, target_app)?;
 
     Ok(PreparedInstall {
@@ -182,8 +258,7 @@ pub fn find_app_bundle(dir: &Path) -> Result<PathBuf, String> {
     if preferred.is_dir() {
         return Ok(preferred);
     }
-    let entries = fs::read_dir(dir)
-        .map_err(|e| format!("扫描更新包目录失败: {e}"))?;
+    let entries = fs::read_dir(dir).map_err(|e| format!("扫描更新包目录失败: {e}"))?;
     let mut apps = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -206,6 +281,24 @@ pub fn verify_staged_app(
     candidate: &UpdateCandidate,
     target_app: &Path,
 ) -> Result<(), String> {
+    if matches!(
+        candidate.kind,
+        BundleKind::WindowsNsis | BundleKind::WindowsMsi
+    ) {
+        if !staged_app.is_file() {
+            return Err("Windows 更新安装程序不存在".to_string());
+        }
+        let expected = match candidate.kind {
+            BundleKind::WindowsNsis => "exe",
+            BundleKind::WindowsMsi => "msi",
+            _ => unreachable!(),
+        };
+        if staged_app.extension().and_then(|s| s.to_str()) != Some(expected) {
+            return Err("Windows 更新安装程序扩展名不匹配".to_string());
+        }
+        return Ok(());
+    }
+
     let info_plist = staged_app.join("Contents").join("Info.plist");
     if !info_plist.is_file() {
         return Err("新版应用包缺少 Contents/Info.plist".to_string());
@@ -262,8 +355,7 @@ pub fn verify_staged_app(
         let (new_signed, new_team) = inspect_bundle_codesign(staged_app).unwrap_or((false, None));
         if !new_signed || new_team != current_team {
             return Err(
-                "当前运行版本为已签名应用，禁止覆盖安装未签名或签名团队不一致的构建"
-                    .to_string(),
+                "当前运行版本为已签名应用，禁止覆盖安装未签名或签名团队不一致的构建".to_string(),
             );
         }
     }
@@ -272,13 +364,70 @@ pub fn verify_staged_app(
 }
 
 pub fn spawn_swap_and_relaunch(prepared: &PreparedInstall) -> Result<(), String> {
-    let parent = prepared
-        .target_app
-        .parent()
-        .ok_or_else(|| "目标应用无父目录".to_string())?;
-    let backup_app = parent.join(format!(".Antigravity Hub.app.bak-{}", std::process::id()));
+    #[cfg(target_os = "windows")]
+    {
+        let installer = &prepared.staged_app;
+        let installer_kind = if installer.extension().and_then(|s| s.to_str()) == Some("msi") {
+            "msi"
+        } else {
+            "nsis"
+        };
+        let script = r#"
+$pidToWait = [int]$args[0]
+$installer = $args[1]
+$target = $args[2]
+$staging = $args[3]
+$installDir = Split-Path -Parent $target
+$waited = 0
+while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
+  if ($waited -ge 150) {
+    exit 1
+  }
+  Start-Sleep -Milliseconds 200
+  $waited++
+}
+Start-Sleep -Milliseconds 300
+if ($args[4] -eq 'msi') {
+  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $installer + '" /qn /norestart') -Wait -PassThru
+} else {
+  $proc = Start-Process -FilePath $installer -ArgumentList ('/S /D=' + $installDir) -Wait -PassThru
+}
+if ($proc.ExitCode -eq 0) {
+  Start-Process -FilePath $target
+}
+Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+"#;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .arg(std::process::id().to_string())
+            .arg(installer)
+            .arg(&prepared.target_app)
+            .arg(&prepared.staging_root)
+            .arg(installer_kind)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动 Windows 更新安装程序失败: {e}"))?;
+        return Ok(());
+    }
 
-    let script = r#"
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent = prepared
+            .target_app
+            .parent()
+            .ok_or_else(|| "目标应用无父目录".to_string())?;
+        let backup_app = parent.join(format!(".Antigravity Hub.app.bak-{}", std::process::id()));
+
+        let script = r#"
 pid="$1"
 new_app="$2"
 target_app="$3"
@@ -311,21 +460,22 @@ rm -rf "$backup_app" "$staging_dir"
 /usr/bin/open -n "$target_app" >/dev/null 2>&1 || true
 "#;
 
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", script, "ah-updater"])
-        .arg(std::process::id().to_string())
-        .arg(&prepared.staged_app)
-        .arg(&prepared.target_app)
-        .arg(&backup_app)
-        .arg(&prepared.staging_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script, "ah-updater"])
+            .arg(std::process::id().to_string())
+            .arg(&prepared.staged_app)
+            .arg(&prepared.target_app)
+            .arg(&backup_app)
+            .arg(&prepared.staging_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
 
-    #[cfg(unix)]
-    cmd.process_group(0);
+        #[cfg(unix)]
+        cmd.process_group(0);
 
-    cmd.spawn()
-        .map_err(|e| format!("启动更新替换与重启进程失败: {e}"))?;
-    Ok(())
+        cmd.spawn()
+            .map_err(|e| format!("启动更新替换与重启进程失败: {e}"))?;
+        Ok(())
+    }
 }

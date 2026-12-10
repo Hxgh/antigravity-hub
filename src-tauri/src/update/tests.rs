@@ -168,6 +168,69 @@ fn validates_release_urls_and_allowed_hosts() {
     assert!(is_allowed_update_url("http://127.0.0.1:8080/a", true));
 }
 
+#[tokio::test]
+async fn resolves_windows_nsis_from_latest_manifest() {
+    let payload = b"windows-installer".to_vec();
+    let sha = sha256_hex(&payload);
+    let payload_size = payload.len();
+    let expected_sha = sha.clone();
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let holder = base_holder.clone();
+    let (base, server) = spawn_mock_server(Arc::new(move |path, _| {
+        let base = holder.lock().unwrap().clone();
+        match path {
+            "/releases/latest/download/latest.json" => MockResp::json(
+                200,
+                serde_json::json!({
+                    "version": "0.2.0",
+                    "tag": "v0.2.0",
+                    "platforms": {
+                        "windows-x86_64": {
+                            "url": format!("{base}/download/antigravity-hub_0.2.0_x64-setup.exe"),
+                            "sha256": expected_sha.clone(),
+                            "size": payload_size
+                        },
+                        "windows-x86_64-msi": {
+                            "url": format!("{base}/download/antigravity-hub_0.2.0_x64_en-US.msi"),
+                            "sha256": expected_sha.clone(),
+                            "size": payload_size
+                        }
+                    }
+                }),
+            ),
+            _ => MockResp::text(404, "not found"),
+        }
+    }))
+    .await;
+    *base_holder.lock().unwrap() = base.clone();
+
+    let mgr = ManagerState::default();
+    let (sink, _) = sink_collector();
+    let endpoints = EndpointConfig {
+        release_base: base.clone(),
+        api_base: format!("{base}/api"),
+        allow_insecure_localhost: true,
+    };
+    let state = check_with_options(
+        &mgr,
+        &endpoints,
+        None,
+        false,
+        "0.1.0",
+        PlatformKind::WindowsX86_64,
+        false,
+        sink,
+    )
+    .await;
+    match state {
+        UpdateState::Available { asset_name, .. } => {
+            assert_eq!(asset_name, "antigravity-hub_0.2.0_x64-setup.exe");
+        }
+        other => panic!("expected Windows NSIS update, got {other:?}"),
+    }
+    server.abort();
+}
+
 #[test]
 fn cleans_notes_and_parses_sha256_sums() {
     let raw = "<!-- auto -->\n\n### Highlights\r\n- Fix A\n- Fix B\n\nCo-Authored-By: Test\n**Full Changelog**: https://github.com/Hxgh/antigravity-hub/compare/v0.1.0...v0.2.0\n\n";

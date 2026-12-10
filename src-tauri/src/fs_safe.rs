@@ -1,4 +1,5 @@
 use std::fs::{self, OpenOptions};
+use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -68,8 +69,14 @@ pub fn write_file_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Re
                 .map_err(|e| format!("Failed to set permissions on {}: {e}", tmp_path.display()))?;
         }
 
-        fs::rename(&tmp_path, path)
-            .map_err(|e| format!("Failed to rename {} -> {}: {e}", tmp_path.display(), path.display()))?;
+        drop(file);
+        replace_file_atomically(&tmp_path, path).map_err(|e| {
+            format!(
+                "Failed to rename {} -> {}: {e}",
+                tmp_path.display(),
+                path.display()
+            )
+        })?;
         Ok(())
     })();
 
@@ -78,6 +85,42 @@ pub fn write_file_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Re
     }
 
     write_res
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomically(tmp_path: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(tmp_path, path)
+}
+
+#[cfg(windows)]
+fn replace_file_atomically(tmp_path: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from: Vec<u16> = tmp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn write_file_atomic_0600(path: &Path, content: &[u8]) -> Result<(), String> {

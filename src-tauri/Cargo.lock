@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "t3-antigravity-manager"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dirs",
@@ -3923,6 +3923,8 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

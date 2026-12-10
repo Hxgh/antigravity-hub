@@ -259,6 +259,11 @@ html.os-macos .ah-toolbar-sep {
   pointer-events: none;
 }
 
+/* Windows uses the native system frame rather than the macOS traffic-light inset. */
+html.os-windows {
+  --gutter: clamp(16px, 3.2vw, 28px);
+}
+
 .ah-brand-mark {
   display: inline-grid;
   place-items: center;

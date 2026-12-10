@@ -63,6 +63,22 @@ pub fn build_isolated_cli_env(
     let acp_dir = sandbox_dir.join("antigravity-acp");
 
     env.insert("HOME".into(), usage_home.to_string_lossy().to_string());
+    #[cfg(target_os = "windows")]
+    {
+        // Node-based CLI builds resolve the home directory from USERPROFILE on Windows.
+        env.insert(
+            "USERPROFILE".into(),
+            usage_home.to_string_lossy().to_string(),
+        );
+        env.insert(
+            "APPDATA".into(),
+            sandbox_dir.join("appdata").to_string_lossy().to_string(),
+        );
+        env.insert(
+            "LOCALAPPDATA".into(),
+            sandbox_dir.join("localappdata").to_string_lossy().to_string(),
+        );
+    }
     env.insert(
         "GEMINI_HOME".into(),
         sandbox_dir.to_string_lossy().to_string(),

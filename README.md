@@ -1,6 +1,6 @@
 # Antigravity Hub
 
-本地 Antigravity 账号与代理管理工具，支持 **T3 Code** 多实例调度与官方 **`agy` CLI**。桌面端基于 Tauri、Rust 与 React 构建，预构建安装包支持 **macOS 15+（Apple Silicon）**，源码采用 [MIT 许可证](LICENSE)。
+本地 Antigravity 账号与代理管理工具，支持 **T3 Code** 多实例调度与官方 **`agy` CLI**。桌面端基于 Tauri、Rust 与 React 构建，预构建安装包支持 **macOS 15+（Apple Silicon）** 与 **Windows 10/11（x64）**，源码采用 [MIT 许可证](LICENSE)。
 
 请仅导入你有权使用的账号，并遵守所用服务的条款。
 
@@ -14,7 +14,7 @@
 
 ## 下载与运行
 
-从 [GitHub Releases](https://github.com/Hxgh/antigravity-hub/releases/latest) 下载 **macOS 15+（Apple Silicon）** 安装包（`*-macos-arm64*.dmg`；未签名包 `*-unsigned.*` 需在「系统设置 → 隐私与安全性」放行后打开）。
+从 [GitHub Releases](https://github.com/Hxgh/antigravity-hub/releases/latest) 下载对应平台安装包。macOS 使用 `*-macos-arm64*.dmg`，Windows 使用 `*_x64-setup.exe` 或 `*_x64_en-US.msi`。macOS 未签名包 `*-unsigned.*` 需在「系统设置 → 隐私与安全性」放行后打开，Windows NSIS 安装包默认安装到当前用户目录。
 
 源码运行或本地打包需准备 **Node.js 24**、**pnpm 11.24.0**、**Rust >= 1.90**（含 [Tauri v2 依赖](https://v2.tauri.app/start/prerequisites/)）及本机官方 **`agy` CLI**：
 
@@ -22,6 +22,8 @@
 pnpm install --frozen-lockfile
 pnpm dev          # 启动桌面端开发模式
 pnpm build:macos  # 打包 macOS 15+ (Apple Silicon) .app 与 .dmg
+# Windows PowerShell
+pnpm build:windows # 打包 Windows x64 NSIS 与 MSI 安装包
 ```
 
 无头 HTTP 服务模式（默认监听 `0.0.0.0:2520`）：

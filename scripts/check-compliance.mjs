@@ -146,6 +146,10 @@ const allowedUpdaterCommands = new Set([
   "\"xattr\"",
   "\"plutil\"",
   "\"/bin/sh\"",
+  "\"powershell.exe\"",
+  "\"rundll32.exe\"",
+  "\"msiexec.exe\"",
+  "installer",
 ]);
 
 let totalManualProbeCalls = 0;
@@ -164,7 +168,7 @@ for (const file of rustSrcFiles) {
     }
   }
 
-  // Only agy_runner.rs (for agy), commands.rs ("open"), and update/ (bundle install & verify tools) may spawn subprocesses.
+  // Only agy_runner.rs (for agy), commands.rs (browser open), and update/ (bundle install & verify tools) may spawn subprocesses.
   for (const match of prod.matchAll(/Command::new\s*\(([^)]+)\)/g)) {
     const arg = match[1].trim();
     const allowedAgy =
@@ -172,7 +176,7 @@ for (const file of rustSrcFiles) {
       /(?:binary_path|agy_binary_path)/.test(arg);
     const allowedBrowserOpener =
       file === "src-tauri/src/commands.rs" &&
-      arg === "\"open\"";
+      (arg === "\"open\"" || arg === "\"rundll32.exe\"");
     const allowedUpdaterTool =
       inSelfUpdater && allowedUpdaterCommands.has(arg);
     if (!allowedAgy && !allowedBrowserOpener && !allowedUpdaterTool) {
