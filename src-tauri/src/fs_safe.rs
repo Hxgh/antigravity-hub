@@ -31,6 +31,9 @@ pub fn ensure_dir_0755(dir: &Path) -> Result<(), String> {
 }
 
 pub fn write_file_atomic_with_mode(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    #[cfg(not(unix))]
+    let _ = mode;
+
     let parent = path
         .parent()
         .ok_or_else(|| format!("Path has no parent directory: {}", path.display()))?;

@@ -65,14 +65,15 @@ pub fn detect_default_agy_binary() -> String {
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".local/bin/agy"));
-        candidates.push(home.join(".t3/bin/agy"));
-        #[cfg(target_os = "windows")]
-        {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(home) = dirs::home_dir() {
             candidates.push(home.join(".t3\\bin\\agy.exe"));
-            candidates.push(home.join(".t3\\bin\\agy"));
             candidates.push(home.join(".t3\\bin\\agy.cmd"));
+            candidates.push(home.join(".local\\bin\\agy.exe"));
+            candidates.push(home.join(".local\\bin\\agy.cmd"));
+            candidates.push(home.join(".t3\\bin\\agy"));
+            candidates.push(home.join(".local\\bin\\agy"));
             if let Some(local) = dirs::data_local_dir() {
                 candidates.push(local.join("agy\\agy.exe"));
                 candidates.push(local.join("Programs\\agy\\agy.exe"));
@@ -81,6 +82,10 @@ pub fn detect_default_agy_binary() -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/agy"));
+            candidates.push(home.join(".t3/bin/agy"));
+        }
         candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
         candidates.push(PathBuf::from("/usr/local/bin/agy"));
         candidates.push(PathBuf::from("/usr/bin/agy"));
@@ -88,12 +93,14 @@ pub fn detect_default_agy_binary() -> String {
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join("agy"));
             #[cfg(target_os = "windows")]
             {
                 candidates.push(dir.join("agy.exe"));
                 candidates.push(dir.join("agy.cmd"));
+                candidates.push(dir.join("agy.bat"));
             }
+            #[cfg(not(target_os = "windows"))]
+            candidates.push(dir.join("agy"));
         }
     }
 

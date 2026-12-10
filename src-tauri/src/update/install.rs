@@ -1,4 +1,4 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -107,7 +107,7 @@ pub fn current_install_target() -> Result<PathBuf, String> {
 #[cfg(target_os = "macos")]
 fn verify_dir_writable(dir: &Path) -> Result<(), String> {
     let probe = dir.join(format!(".ah-write-probe-{}", uuid::Uuid::new_v4()));
-    match OpenOptions::new().create_new(true).write(true).open(&probe) {
+    match fs::OpenOptions::new().create_new(true).write(true).open(&probe) {
         Ok(file) => {
             drop(file);
             let _ = fs::remove_file(&probe);
@@ -387,15 +387,18 @@ while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
   $waited++
 }
 Start-Sleep -Milliseconds 300
-if ($args[4] -eq 'msi') {
-  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $installer + '" /qn /norestart') -Wait -PassThru
-} else {
-  $proc = Start-Process -FilePath $installer -ArgumentList ('/S /D=' + $installDir) -Wait -PassThru
+try {
+  if ($args[4] -eq 'msi') {
+    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $installer + '" /qn /norestart') -Wait -PassThru
+  } else {
+    $proc = Start-Process -FilePath $installer -ArgumentList ('/S /D=' + $installDir) -Wait -PassThru
+  }
+  if ($proc -and $proc.ExitCode -eq 0) {
+    Start-Process -FilePath $target
+  }
+} finally {
+  Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 }
-if ($proc.ExitCode -eq 0) {
-  Start-Process -FilePath $target
-}
-Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 "#;
         Command::new("powershell.exe")
             .args([
@@ -416,7 +419,7 @@ Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("启动 Windows 更新安装程序失败: {e}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(target_os = "windows"))]

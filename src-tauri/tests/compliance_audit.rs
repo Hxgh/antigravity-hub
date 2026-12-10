@@ -17,12 +17,12 @@ use t3_antigravity_manager_lib::fs_safe::{
     create_timestamped_backup_0600, ensure_dir_0700, write_json_atomic_0600,
 };
 use t3_antigravity_manager_lib::models::{
-    canonical_email_key, emails_match, AccountProxyConfig, AccountProxyMode, GlobalProxySettings,
-    WebServerConfig,
+    AccountProxyConfig, AccountProxyMode, GlobalProxySettings, WebServerConfig,
 };
 #[cfg(unix)]
 use t3_antigravity_manager_lib::models::{
-    AccountHealthStatus, AccountModelInfo, AccountRecord, AccountTier, AppSettings,
+    canonical_email_key, emails_match, AccountHealthStatus, AccountModelInfo, AccountRecord,
+    AccountTier, AppSettings,
 };
 use t3_antigravity_manager_lib::proxy::{
     mask_proxy_url, normalize_proxy_url, resolve_account_proxy, ResolvedProxy,

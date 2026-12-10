@@ -1,6 +1,6 @@
 {
   "name": "t3-antigravity-manager",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Local-only Tauri v2 desktop manager and proxy configurator for T3 Code and official Antigravity CLI (agy).",
   "license": "MIT",
