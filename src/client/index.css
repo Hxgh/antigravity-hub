@@ -52,6 +52,9 @@
   --ico-lg: 16px;
   --ctl-sm: 30px;
   --ctl-r: 7px;
+  /* Shared across both .ah-controls-bar and portaled modal segmented controls */
+  --tb-h: var(--ctl-sm);
+  --tb-r: var(--ctl-r);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 140ms;
   --dur-enter: 160ms;
@@ -396,8 +399,6 @@ html.os-windows {
  * Single Controls Bar (Filter Seg + Search + View Seg on ONE row)
  * ============================================================ */
 .ah-controls-bar {
-  --tb-h: var(--ctl-sm);
-  --tb-r: var(--ctl-r);
   flex: none;
   display: flex;
   flex-wrap: nowrap;

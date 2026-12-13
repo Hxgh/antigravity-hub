@@ -298,8 +298,8 @@ async fn official_login_new_account_and_relogin_guards_enforce_sandbox_email_and
         format!(
             r#"#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--login" ]; then
-  printf 'LOGIN|CWD=%s|NO_BROWSER=%s|FILE_TOK=%s|ACP_TOK=%s|APP_DATA=%s\n' \
-    "$(pwd)" "$NO_BROWSER" "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" "$AGY_ACP_FORCE_FILE_TOKEN_STORAGE" "$ANTIGRAVITY_APP_DATA_DIR" \
+  printf 'LOGIN|CWD=%s|NO_BROWSER=%s|SSH_CONNECTION=%s|FILE_TOK=%s|ACP_TOK=%s|APP_DATA=%s\n' \
+    "$(pwd)" "$NO_BROWSER" "$SSH_CONNECTION" "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" "$AGY_ACP_FORCE_FILE_TOKEN_STORAGE" "$ANTIGRAVITY_APP_DATA_DIR" \
     >> "{log}"
   printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?response_type=code&state=fixture\n\nThen paste the authorization code:\n'
   if ! IFS= read -r code; then
@@ -381,7 +381,7 @@ exit 1
         .collect();
     assert!(!sandboxes.iter().any(|n| n.starts_with("__login")));
     let log_text = fs::read_to_string(&login_log).unwrap();
-    assert!(log_text.contains("|NO_BROWSER=1|FILE_TOK=1|ACP_TOK=1|"));
+    assert!(log_text.contains("|NO_BROWSER=1|SSH_CONNECTION=1|FILE_TOK=1|ACP_TOK=1|"));
 
     // Mark fresh@example.com as local CLI default too.
     service

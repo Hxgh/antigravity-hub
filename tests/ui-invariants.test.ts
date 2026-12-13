@@ -425,8 +425,20 @@ describe("UI visual and interaction invariants", () => {
     ).toBe(true);
   });
 
-  it("keeps T3 target filters aligned with the compact account filter tabs", () => {
+  it("keeps T3 target filters aligned with the compact account filter tabs and defines segmented tokens globally", () => {
     const css = readFileSync(new URL("../src/client/index.css", import.meta.url), "utf8");
+    const rootStyles = css.match(/:root \{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(rootStyles).toContain("--tb-h: var(--ctl-sm);");
+    expect(rootStyles).toContain("--tb-r: var(--ctl-r);");
+
+    const filterSegStyles = css.match(/\.ah-filter-seg \{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(filterSegStyles).toContain("height: var(--tb-h);");
+    expect(filterSegStyles).toContain("border-radius: var(--tb-r);");
+
+    const filterTabStyles = css.match(/\.ah-filter-tab \{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(filterTabStyles).toContain("--tab-h: calc(var(--tb-h) - 6px);");
+    expect(filterTabStyles).toContain("height: var(--tab-h);");
+
     const targetFilterStyles = css.match(/\.ah-target-filter-tab \{([\s\S]*?)\}/)?.[1] ?? "";
     expect(targetFilterStyles).toContain("height: calc(var(--tb-h) - 6px);");
     expect(targetFilterStyles).toContain("border-radius: 5px;");

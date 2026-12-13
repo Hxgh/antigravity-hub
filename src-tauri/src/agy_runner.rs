@@ -1702,7 +1702,10 @@ pub async fn spawn_official_login_session(
         .kill_on_drop(true)
         .env_clear()
         .envs(&env_map)
+        // Official agy CLI ignores NO_BROWSER=1 and only skips auto-opening the default browser
+        // when an SSH session env var (SSH_CONNECTION / SSH_CLIENT / SSH_TTY) is present.
         .env("NO_BROWSER", "1")
+        .env("SSH_CONNECTION", "1")
         .current_dir(sandbox_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
