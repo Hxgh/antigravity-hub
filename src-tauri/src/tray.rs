@@ -31,9 +31,11 @@ impl DesktopRuntimeState {
 }
 
 pub fn setup_tray(app: &AppHandle, initial_visible: bool) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "tray_show", "打开 Antigravity Hub", true, None::<&str>)?;
+    let show_item =
+        MenuItem::with_id(app, "tray_show", "打开 Antigravity Hub", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", "退出 Antigravity Hub", true, None::<&str>)?;
+    let quit_item =
+        MenuItem::with_id(app, "tray_quit", "退出 Antigravity Hub", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
@@ -124,11 +126,7 @@ pub fn toggle_main_window(app: &AppHandle) {
                 if close_to_tray {
                     let _ = win.close();
                 } else {
-                    let _ = win.hide();
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ = handle.hide();
-                    }
+                    let _ = win.minimize();
                 }
             }
         } else {
@@ -151,17 +149,15 @@ fn open_or_focus_main_window_on_main_thread(handle: &AppHandle) {
         return;
     }
 
-    let builder = WebviewWindowBuilder::new(
-        handle,
-        "main",
-        WebviewUrl::App("index.html".into()),
-    )
-    .title("")
-    .inner_size(f64::from(DEFAULT_WINDOW_WIDTH), f64::from(DEFAULT_WINDOW_HEIGHT))
-    .min_inner_size(420.0, 540.0)
-    .center()
-    .resizable(true)
-    .visible(false);
+    let builder = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
+        .title("")
+        .inner_size(
+            f64::from(DEFAULT_WINDOW_WIDTH),
+            f64::from(DEFAULT_WINDOW_HEIGHT),
+        )
+        .min_inner_size(420.0, 540.0)
+        .resizable(true)
+        .visible(false);
 
     #[cfg(target_os = "macos")]
     let builder = builder

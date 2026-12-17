@@ -36,10 +36,7 @@ use window_state::{
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--issue-device-key") {
-        let name = args
-            .get(pos + 1)
-            .filter(|v| !v.starts_with("--"))
-            .cloned();
+        let name = args.get(pos + 1).filter(|v| !v.starts_with("--")).cloned();
         let service = AppService::new(None);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -101,11 +98,8 @@ pub fn run() {
     let setup_service = service.clone();
     let tracker = WindowStateTracker::new(data_dir.clone());
     let event_tracker = tracker.clone();
-    let runtime_state = DesktopRuntimeState::new(
-        initial_close_to_tray,
-        data_dir.clone(),
-        tracker.clone(),
-    );
+    let runtime_state =
+        DesktopRuntimeState::new(initial_close_to_tray, data_dir.clone(), tracker.clone());
     let mut single_instance_listener = Some(single_instance_listener);
 
     let app = tauri::Builder::default()
@@ -208,12 +202,18 @@ pub fn run() {
                         if matches!(event, WindowEvent::Resized(_)) {
                             #[cfg(target_os = "macos")]
                             macos_window::refresh_window_chrome(&webview_win);
-                            if let Ok(size_info) = crate::window_state::read_window_size_info(&webview_win) {
+                            if let Ok(size_info) =
+                                crate::window_state::read_window_size_info(&webview_win)
+                            {
                                 use tauri::Emitter;
                                 let _ = webview_win.emit("window-size-changed", size_info);
                             }
                         }
                         event_tracker.capture(&webview_win, true);
+                    }
+                    WindowEvent::Focused(_) => {
+                        #[cfg(target_os = "macos")]
+                        macos_window::refresh_window_chrome(&webview_win);
                     }
                     WindowEvent::CloseRequested { .. } => {
                         // Persist bounds before the WebView is torn down (releasing WebView RAM).

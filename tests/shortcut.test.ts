@@ -37,7 +37,7 @@ describe("shortcut formatter and recorder parser", () => {
     ).toEqual({ shortcut: "CommandOrControl+Alt+H" });
   });
 
-  it("cancels on plain Escape and guards against unmodified keys or Shift+letter", () => {
+  it("cancels on plain Escape and allows bare keys, Shift combos, function keys, and numpad", () => {
     expect(
       keyboardEventToTauriShortcut(
         { code: "Escape", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
@@ -54,10 +54,17 @@ describe("shortcut formatter and recorder parser", () => {
 
     expect(
       keyboardEventToTauriShortcut(
+        { code: "KeyJ", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        true
+      )
+    ).toEqual({ shortcut: "J" });
+
+    expect(
+      keyboardEventToTauriShortcut(
         { code: "KeyA", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true },
         true
       )
-    ).toEqual({ shortcut: null, errorCode: "missing_modifier" });
+    ).toEqual({ shortcut: "Shift+A" });
 
     expect(
       keyboardEventToTauriShortcut(
@@ -65,6 +72,15 @@ describe("shortcut formatter and recorder parser", () => {
         true
       )
     ).toEqual({ shortcut: "F10" });
+
+    expect(
+      keyboardEventToTauriShortcut(
+        { code: "Numpad0", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        false
+      )
+    ).toEqual({ shortcut: "Numpad0" });
+
+    expect(formatShortcutParts("NumpadAdd", false)).toEqual(["Num +"]);
   });
 
   it("formats OS-appropriate keycaps and readable labels", () => {

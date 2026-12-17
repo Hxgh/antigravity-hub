@@ -41,6 +41,15 @@ const CODE_TO_TOKEN: Record<string, string> = {
   ArrowDown: "ArrowDown",
   ArrowLeft: "ArrowLeft",
   ArrowRight: "ArrowRight",
+  NumpadAdd: "NumpadAdd",
+  NumpadSubtract: "NumpadSubtract",
+  NumpadMultiply: "NumpadMultiply",
+  NumpadDivide: "NumpadDivide",
+  NumpadDecimal: "NumpadDecimal",
+  NumpadEnter: "NumpadEnter",
+  NumpadEqual: "NumpadEqual",
+  NumLock: "NumLock",
+  PrintScreen: "PrintScreen",
 };
 
 export function isMacOsClient(): boolean {
@@ -59,6 +68,9 @@ function eventCodeToKeyToken(code: string): string | null {
   if (/^Digit[0-9]$/.test(code)) {
     return code.slice(5);
   }
+  if (/^Numpad[0-9]$/.test(code)) {
+    return code;
+  }
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) {
     return code;
   }
@@ -68,7 +80,7 @@ function eventCodeToKeyToken(code: string): string | null {
 export interface RecordedShortcutResult {
   shortcut: string | null;
   cancelled?: boolean;
-  errorCode?: "escape" | "missing_modifier" | "unsupported";
+  errorCode?: "escape" | "unsupported";
 }
 
 export function keyboardEventToTauriShortcut(
@@ -90,12 +102,6 @@ export function keyboardEventToTauriShortcut(
   const keyToken = eventCodeToKeyToken(event.code);
   if (!keyToken) {
     return { shortcut: null, errorCode: "unsupported" };
-  }
-
-  const isFnKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(keyToken);
-  const hasPrimaryModifier = event.metaKey || event.ctrlKey || event.altKey;
-  if (!hasPrimaryModifier && !isFnKey) {
-    return { shortcut: null, errorCode: "missing_modifier" };
   }
 
   const parts: string[] = [];
@@ -149,6 +155,14 @@ export function formatShortcutParts(
       if (upper === "SPACE") return "Space";
       if (/^KEY[A-Z]$/.test(upper)) return upper.slice(3);
       if (/^DIGIT[0-9]$/.test(upper)) return upper.slice(5);
+      if (/^NUMPAD[0-9]$/.test(upper)) return `Num ${upper.slice(6)}`;
+      if (upper === "NUMPADADD") return "Num +";
+      if (upper === "NUMPADSUBTRACT") return "Num -";
+      if (upper === "NUMPADMULTIPLY") return "Num *";
+      if (upper === "NUMPADDIVIDE") return "Num /";
+      if (upper === "NUMPADDECIMAL") return "Num .";
+      if (upper === "NUMPADENTER") return "Num Enter";
+      if (upper === "NUMPADEQUAL") return "Num =";
       return token.length === 1 ? token.toUpperCase() : token;
     });
 }

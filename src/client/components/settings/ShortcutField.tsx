@@ -132,10 +132,6 @@ export function ShortcutField({
       stopRecording();
       return;
     }
-    if (parsed.errorCode === "missing_modifier") {
-      setRecordError(t.modals.toggleShortcutMissingModifier);
-      return;
-    }
     if (parsed.errorCode === "escape") {
       setRecordError(t.modals.toggleShortcutEscapeReserved);
       return;

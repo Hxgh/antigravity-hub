@@ -6,12 +6,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Position, Size, WebviewWindow};
 
 use crate::fs_safe::{ensure_dir_0700, write_file_atomic_0600, write_json_atomic_0600};
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1120;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 740;
+const MIN_WINDOW_SIZE: (u32, u32) = (420, 540);
+const MAX_WINDOW_SIZE: (u32, u32) = (3840, 2400);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogicalRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +42,8 @@ pub struct SavedWindowState {
     pub width: u32,
     pub height: u32,
     pub maximized: bool,
+    #[serde(default)]
+    pub logical: Option<bool>,
 }
 
 fn state_path(data_dir: &Path) -> PathBuf {
@@ -56,40 +68,152 @@ pub fn save_window_state(data_dir: &Path, state: &SavedWindowState) {
     }
 }
 
-fn intersects_any_monitor(win: &WebviewWindow, state: &SavedWindowState) -> bool {
-    let Ok(monitors) = win.available_monitors() else {
-        return true;
-    };
-    if monitors.is_empty() {
-        return true;
+fn monitor_to_work_rect(monitor: tauri::Monitor) -> LogicalRect {
+    let scale = monitor.scale_factor().max(0.5);
+    let wa = monitor.work_area();
+    let pos = wa.position.to_logical::<i32>(scale);
+    let size = wa.size.to_logical::<u32>(scale);
+    LogicalRect {
+        x: pos.x,
+        y: pos.y,
+        width: size.width.max(1),
+        height: size.height.max(1),
     }
-    let sx1 = state.x;
-    let sy1 = state.y;
-    let sx2 = state.x.saturating_add(state.width as i32);
-    let sy2 = state.y.saturating_add(state.height as i32);
+}
 
-    monitors.into_iter().any(|m| {
-        let pos = m.position();
-        let size = m.size();
-        let mx1 = pos.x;
-        let my1 = pos.y;
-        let mx2 = mx1.saturating_add(size.width as i32);
-        let my2 = my1.saturating_add(size.height as i32);
-        // Require at least 80px horizontal and 40px vertical overlap so titlebar stays reachable.
-        let overlap_w = sx2.min(mx2) - sx1.max(mx1);
-        let overlap_h = sy2.min(my2) - sy1.max(my1);
-        overlap_w >= 80 && overlap_h >= 40
+fn intersection_area(a: LogicalRect, b: LogicalRect) -> u64 {
+    let a_r = i64::from(a.x) + i64::from(a.width);
+    let b_r = i64::from(b.x) + i64::from(b.width);
+    let a_b = i64::from(a.y) + i64::from(a.height);
+    let b_b = i64::from(b.y) + i64::from(b.height);
+    let left = i64::from(a.x).max(i64::from(b.x));
+    let top = i64::from(a.y).max(i64::from(b.y));
+    let w = (a_r.min(b_r) - left).max(0) as u64;
+    let h = (a_b.min(b_b) - top).max(0) as u64;
+    w * h
+}
+
+fn intersects_any(saved: LogicalRect, monitors: &[LogicalRect]) -> bool {
+    let req_w = u64::from(saved.width.min(48));
+    let req_h = u64::from(saved.height.min(48));
+    monitors.iter().any(|&m| {
+        let left = i64::from(saved.x).max(i64::from(m.x));
+        let top = i64::from(saved.y).max(i64::from(m.y));
+        let right =
+            (i64::from(saved.x) + i64::from(saved.width)).min(i64::from(m.x) + i64::from(m.width));
+        let bottom = (i64::from(saved.y) + i64::from(saved.height))
+            .min(i64::from(m.y) + i64::from(m.height));
+        let w = (right - left).max(0) as u64;
+        let h = (bottom - top).max(0) as u64;
+        w >= req_w && h >= req_h
     })
 }
 
+fn clamp_to_work(saved: LogicalRect, work: LogicalRect) -> LogicalRect {
+    let min_w = MIN_WINDOW_SIZE.0.min(work.width);
+    let min_h = MIN_WINDOW_SIZE.1.min(work.height);
+    let width = saved.width.clamp(min_w, work.width);
+    let height = saved.height.clamp(min_h, work.height);
+    let max_x = work.x + work.width.saturating_sub(width) as i32;
+    let max_y = work.y + work.height.saturating_sub(height) as i32;
+    LogicalRect {
+        x: saved.x.clamp(work.x, max_x),
+        y: saved.y.clamp(work.y, max_y),
+        width,
+        height,
+    }
+}
+
+fn center_in_work(size: (u32, u32), work: LogicalRect) -> LogicalRect {
+    let width = size.0.clamp(MIN_WINDOW_SIZE.0.min(work.width), work.width);
+    let height = size
+        .1
+        .clamp(MIN_WINDOW_SIZE.1.min(work.height), work.height);
+    let x = work.x + (work.width.saturating_sub(width) / 2) as i32;
+    let y = work.y + (work.height.saturating_sub(height) / 2) as i32;
+    LogicalRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
+    let monitors: Vec<LogicalRect> = win
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(monitor_to_work_rect)
+        .collect();
+    let fallback_work = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(monitor_to_work_rect)
+        .or_else(|| monitors.first().copied())
+        .unwrap_or(LogicalRect {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+        });
+
     let Some(saved) = load_window_state(data_dir) else {
+        let centered = center_in_work((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), fallback_work);
+        let _ = win.set_size(Size::Logical(LogicalSize::new(
+            f64::from(centered.width),
+            f64::from(centered.height),
+        )));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(
+            f64::from(centered.x),
+            f64::from(centered.y),
+        )));
         return;
     };
-    if intersects_any_monitor(win, &saved) {
-        let _ = win.set_size(Size::Physical(PhysicalSize::new(saved.width, saved.height)));
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(saved.x, saved.y)));
-    }
+
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let candidate = if saved.logical == Some(true) {
+        LogicalRect {
+            x: saved.x,
+            y: saved.y,
+            width: saved.width,
+            height: saved.height,
+        }
+    } else {
+        LogicalRect {
+            x: (f64::from(saved.x) / scale).round() as i32,
+            y: (f64::from(saved.y) / scale).round() as i32,
+            width: ((f64::from(saved.width) / scale).round() as u32).max(1),
+            height: ((f64::from(saved.height) / scale).round() as u32).max(1),
+        }
+    };
+
+    let rect = if intersects_any(candidate, &monitors) {
+        let work = monitors
+            .iter()
+            .copied()
+            .max_by_key(|&m| intersection_area(candidate, m))
+            .unwrap_or(fallback_work);
+        clamp_to_work(candidate, work)
+    } else {
+        center_in_work(
+            (
+                candidate.width.clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
+                candidate.height.clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
+            ),
+            fallback_work,
+        )
+    };
+
+    let _ = win.set_size(Size::Logical(LogicalSize::new(
+        f64::from(rect.width),
+        f64::from(rect.height),
+    )));
+    let _ = win.set_position(Position::Logical(LogicalPosition::new(
+        f64::from(rect.x),
+        f64::from(rect.y),
+    )));
     if saved.maximized {
         let _ = win.maximize();
     }
@@ -126,30 +250,40 @@ impl WindowStateTracker {
             let prev = guard.clone().unwrap_or(SavedWindowState {
                 x: 100,
                 y: 100,
-                width: 1200,
-                height: 780,
+                width: DEFAULT_WINDOW_WIDTH,
+                height: DEFAULT_WINDOW_HEIGHT,
                 maximized: true,
+                logical: Some(true),
             });
             SavedWindowState {
                 maximized: true,
+                logical: Some(true),
                 ..prev
             }
         } else {
+            let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
             let Ok(pos) = win.outer_position() else {
                 return;
             };
             let Ok(size) = win.inner_size() else {
                 return;
             };
-            if size.width < 400 || size.height < 400 {
+            let lpos = pos.to_logical::<i32>(scale);
+            let lsize = size.to_logical::<u32>(scale);
+            if lsize.width < MIN_WINDOW_SIZE.0
+                || lsize.height < MIN_WINDOW_SIZE.1
+                || lsize.width > MAX_WINDOW_SIZE.0
+                || lsize.height > MAX_WINDOW_SIZE.1
+            {
                 return;
             }
             SavedWindowState {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
+                x: lpos.x,
+                y: lpos.y,
+                width: lsize.width,
+                height: lsize.height,
                 maximized: false,
+                logical: Some(true),
             }
         };
 
@@ -181,7 +315,11 @@ pub fn read_window_size_info(win: &WebviewWindow) -> Result<WindowSizeInfo, Stri
         .inner_size()
         .map_err(|e| format!("无法获取窗口尺寸: {e}"))?;
     let logical = inner.to_logical::<u32>(scale);
-    Ok(build_window_size_info(logical.width, logical.height, maximized))
+    Ok(build_window_size_info(
+        logical.width,
+        logical.height,
+        maximized,
+    ))
 }
 
 pub fn reset_window_to_default(

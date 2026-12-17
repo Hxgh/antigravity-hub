@@ -81,36 +81,6 @@ impl ShortcutRuntimeState {
     }
 }
 
-fn is_function_key(code: Code) -> bool {
-    matches!(
-        code,
-        Code::F1
-            | Code::F2
-            | Code::F3
-            | Code::F4
-            | Code::F5
-            | Code::F6
-            | Code::F7
-            | Code::F8
-            | Code::F9
-            | Code::F10
-            | Code::F11
-            | Code::F12
-            | Code::F13
-            | Code::F14
-            | Code::F15
-            | Code::F16
-            | Code::F17
-            | Code::F18
-            | Code::F19
-            | Code::F20
-            | Code::F21
-            | Code::F22
-            | Code::F23
-            | Code::F24
-    )
-}
-
 pub fn format_code_canonical(code: Code) -> Result<&'static str, String> {
     let label = match code {
         Code::KeyA => "A",
@@ -198,6 +168,25 @@ pub fn format_code_canonical(code: Code) -> Result<&'static str, String> {
         Code::F22 => "F22",
         Code::F23 => "F23",
         Code::F24 => "F24",
+        Code::Numpad0 => "Numpad0",
+        Code::Numpad1 => "Numpad1",
+        Code::Numpad2 => "Numpad2",
+        Code::Numpad3 => "Numpad3",
+        Code::Numpad4 => "Numpad4",
+        Code::Numpad5 => "Numpad5",
+        Code::Numpad6 => "Numpad6",
+        Code::Numpad7 => "Numpad7",
+        Code::Numpad8 => "Numpad8",
+        Code::Numpad9 => "Numpad9",
+        Code::NumpadAdd => "NumpadAdd",
+        Code::NumpadSubtract => "NumpadSubtract",
+        Code::NumpadMultiply => "NumpadMultiply",
+        Code::NumpadDivide => "NumpadDivide",
+        Code::NumpadDecimal => "NumpadDecimal",
+        Code::NumpadEnter => "NumpadEnter",
+        Code::NumpadEqual => "NumpadEqual",
+        Code::NumLock => "NumLock",
+        Code::PrintScreen => "PrintScreen",
         _ => {
             return Err(format!("暂不支持将该按键 ({}) 作为全局快捷键主键", code));
         }
@@ -246,20 +235,12 @@ pub fn parse_and_validate_shortcut(raw: &str) -> Result<(Shortcut, String), Stri
     if trimmed.is_empty() {
         return Err("快捷键不能为空".to_string());
     }
-    let shortcut = Shortcut::from_str(trimmed)
-        .map_err(|_| format!("无法识别快捷键格式「{trimmed}」，请使用如 CommandOrControl+Option+A"))?;
+    let shortcut = Shortcut::from_str(trimmed).map_err(|_| {
+        format!("无法识别快捷键格式「{trimmed}」，请使用如 CommandOrControl+Option+A")
+    })?;
 
     if matches!(shortcut.key, Code::Escape) {
         return Err("Escape 键保留给弹窗取消操作，不能作为全局唤起快捷键".to_string());
-    }
-
-    let primary_mods = shortcut.mods
-        & (Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER | Modifiers::META);
-    if primary_mods.is_empty() && !is_function_key(shortcut.key) {
-        return Err(
-            "全局快捷键必须包含 Command / Control / Option 修饰键，或使用 F1-F24 功能键"
-                .to_string(),
-        );
     }
 
     #[cfg(target_os = "macos")]
@@ -283,7 +264,11 @@ pub fn normalize_shortcut_string(raw: &str) -> Result<String, String> {
 
 pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'static str, String)> {
     let mods = shortcut.mods
-        & (Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER | Modifiers::META);
+        & (Modifiers::CONTROL
+            | Modifiers::ALT
+            | Modifiers::SHIFT
+            | Modifiers::SUPER
+            | Modifiers::META);
 
     #[cfg(target_os = "macos")]
     {
@@ -292,22 +277,37 @@ pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'stati
         let cmd_opt = mods == (Modifiers::SUPER | Modifiers::ALT);
 
         if cmd_only && shortcut.key == Code::KeyQ {
-            return Some(("app_reserved", "与 macOS 退出应用系统快捷键 (⌘Q) 冲突".to_string()));
+            return Some((
+                "app_reserved",
+                "与 macOS 退出应用系统快捷键 (⌘Q) 冲突".to_string(),
+            ));
         }
         if cmd_only && shortcut.key == Code::KeyW {
             return Some(("app_reserved", "与关闭窗口系统快捷键 (⌘W) 冲突".to_string()));
         }
         if cmd_only && shortcut.key == Code::KeyH {
-            return Some(("app_reserved", "与 macOS 隐藏窗口系统快捷键 (⌘H) 冲突".to_string()));
+            return Some((
+                "app_reserved",
+                "与 macOS 隐藏窗口系统快捷键 (⌘H) 冲突".to_string(),
+            ));
         }
         if cmd_only && shortcut.key == Code::KeyM {
-            return Some(("app_reserved", "与 macOS 最小化窗口快捷键 (⌘M) 冲突".to_string()));
+            return Some((
+                "app_reserved",
+                "与 macOS 最小化窗口快捷键 (⌘M) 冲突".to_string(),
+            ));
         }
         if cmd_only && shortcut.key == Code::Tab {
-            return Some(("system_reserved", "与 macOS 切换应用快捷键 (⌘Tab) 冲突".to_string()));
+            return Some((
+                "system_reserved",
+                "与 macOS 切换应用快捷键 (⌘Tab) 冲突".to_string(),
+            ));
         }
         if cmd_only && shortcut.key == Code::Space {
-            return Some(("system_symbolic", "与 macOS 聚光灯搜索 (Spotlight ⌘Space) 冲突".to_string()));
+            return Some((
+                "system_symbolic",
+                "与 macOS 聚光灯搜索 (Spotlight ⌘Space) 冲突".to_string(),
+            ));
         }
         if cmd_opt && shortcut.key == Code::Space {
             return Some((
@@ -322,7 +322,10 @@ pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'stati
             ));
         }
         if cmd_shift && matches!(shortcut.key, Code::Digit3 | Code::Digit4 | Code::Digit5) {
-            return Some(("system_symbolic", "与 macOS 系统截屏/录屏快捷键冲突".to_string()));
+            return Some((
+                "system_symbolic",
+                "与 macOS 系统截屏/录屏快捷键冲突".to_string(),
+            ));
         }
 
         if let Some(reason) = macos_hotkeys::find_symbolic_hotkey_conflict(shortcut) {
@@ -335,13 +338,22 @@ pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'stati
         let ctrl_alt = mods == (Modifiers::CONTROL | Modifiers::ALT);
         let alt_only = mods == Modifiers::ALT;
         if alt_only && shortcut.key == Code::F4 {
-            return Some(("system_reserved", "与系统关闭窗口快捷键 (Alt+F4) 冲突".to_string()));
+            return Some((
+                "system_reserved",
+                "与系统关闭窗口快捷键 (Alt+F4) 冲突".to_string(),
+            ));
         }
         if alt_only && shortcut.key == Code::Tab {
-            return Some(("system_reserved", "与系统切换窗口快捷键 (Alt+Tab) 冲突".to_string()));
+            return Some((
+                "system_reserved",
+                "与系统切换窗口快捷键 (Alt+Tab) 冲突".to_string(),
+            ));
         }
         if ctrl_alt && shortcut.key == Code::Delete {
-            return Some(("system_reserved", "与系统安全快捷键 (Ctrl+Alt+Delete) 冲突".to_string()));
+            return Some((
+                "system_reserved",
+                "与系统安全快捷键 (Ctrl+Alt+Delete) 冲突".to_string(),
+            ));
         }
     }
 
@@ -368,11 +380,52 @@ mod macos_hotkeys {
     const SHIFT_KEY: u32 = 1 << 9; // 512
     const OPTION_KEY: u32 = 1 << 11; // 2048
     const CONTROL_KEY: u32 = 1 << 12; // 4096
-    const RELEVANT_MOD_MASK: u32 = CMD_KEY | SHIFT_KEY | OPTION_KEY | CONTROL_KEY;
+                                      // Bit 17 is Carbon's Fn modifier in CopySymbolicHotKeys: preserve it for letter/digit
+                                      // keys so Fn+A/C/Q do not false-conflict with bare A/C/Q, and mask it out for F-keys and
+                                      // navigation keys where macOS always attaches bit 17 (e.g. Ctrl+F8, F11).
+    const FN_KEY: u32 = 1 << 17;
+    const STD_MOD_MASK: u32 = CMD_KEY | SHIFT_KEY | OPTION_KEY | CONTROL_KEY;
+    const RELEVANT_MOD_MASK: u32 = STD_MOD_MASK | FN_KEY;
+    const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1 << 0;
+    const EVENT_HOT_KEY_EXISTS_ERR: OSStatus = -9878;
+
+    #[repr(C, packed(2))]
+    #[derive(Copy, Clone)]
+    struct EventHotKeyID {
+        signature: u32,
+        id: u32,
+    }
 
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         fn CopySymbolicHotKeys(out_hot_keys: *mut CFArrayRef) -> OSStatus;
+        fn GetEventDispatcherTarget() -> *mut c_void;
+        fn RegisterEventHotKey(
+            in_hot_key_code: u32,
+            in_hot_key_modifiers: u32,
+            in_hot_key_id: EventHotKeyID,
+            in_target: *mut c_void,
+            in_options: u32,
+            out_ref: *mut *mut c_void,
+        ) -> OSStatus;
+        fn UnregisterEventHotKey(in_hot_key: *mut c_void) -> OSStatus;
+    }
+
+    fn is_fn_implicit_scancode(code: u32) -> bool {
+        matches!(
+            code,
+            0x40 | 0x46
+                | 0x47
+                | 0x4f
+                | 0x50
+                | 0x5a
+                | 0x60..=0x65
+                | 0x67
+                | 0x69..=0x6b
+                | 0x6d
+                | 0x6f
+                | 0x71..=0x7e
+        )
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -458,9 +511,28 @@ mod macos_hotkeys {
             Code::Backspace => Some(0x33),
             Code::Escape => Some(0x35),
             Code::F17 => Some(0x40),
+            Code::NumpadDecimal => Some(0x41),
+            Code::NumpadMultiply => Some(0x43),
+            Code::NumpadAdd => Some(0x45),
+            Code::PrintScreen => Some(0x46),
+            Code::NumLock => Some(0x47),
+            Code::NumpadDivide => Some(0x4b),
+            Code::NumpadEnter => Some(0x4c),
+            Code::NumpadSubtract => Some(0x4e),
             Code::F18 => Some(0x4f),
             Code::F19 => Some(0x50),
+            Code::NumpadEqual => Some(0x51),
+            Code::Numpad0 => Some(0x52),
+            Code::Numpad1 => Some(0x53),
+            Code::Numpad2 => Some(0x54),
+            Code::Numpad3 => Some(0x55),
+            Code::Numpad4 => Some(0x56),
+            Code::Numpad5 => Some(0x57),
+            Code::Numpad6 => Some(0x58),
+            Code::Numpad7 => Some(0x59),
             Code::F20 => Some(0x5a),
+            Code::Numpad8 => Some(0x5b),
+            Code::Numpad9 => Some(0x5c),
             Code::F5 => Some(0x60),
             Code::F6 => Some(0x61),
             Code::F7 => Some(0x62),
@@ -510,7 +582,8 @@ mod macos_hotkeys {
 
     unsafe fn cf_string(name: &str) -> Option<CfOwned> {
         let c = CString::new(name).ok()?;
-        let ptr = CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        let ptr =
+            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
         if ptr.is_null() {
             None
         } else {
@@ -580,8 +653,12 @@ mod macos_hotkeys {
                 let Some(mods) = cf_i64(CFDictionaryGetValue(dict, k_mods.0)) else {
                     continue;
                 };
-                let masked = (mods as u32) & RELEVANT_MOD_MASK;
-                if masked == target_mods {
+                let mask = if is_fn_implicit_scancode(target_code as u32) {
+                    STD_MOD_MASK
+                } else {
+                    RELEVANT_MOD_MASK
+                };
+                if ((mods as u32) & mask) == (target_mods & mask) {
                     if target_code == 49 && target_mods == CMD_KEY {
                         return Some("与 macOS 聚光灯搜索 (Spotlight) 系统快捷键冲突".to_string());
                     }
@@ -600,6 +677,37 @@ mod macos_hotkeys {
                     ));
                 }
             }
+        }
+        None
+    }
+
+    pub fn probe_exclusive_hotkey_conflict(shortcut: &Shortcut) -> Option<String> {
+        let code = key_to_scancode(shortcut.key)?;
+        let mods = carbon_mods_for_shortcut(shortcut);
+        let mut hk_ref: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe {
+            RegisterEventHotKey(
+                code,
+                mods,
+                EventHotKeyID {
+                    signature: 0x4147_4842,
+                    id: 0x7072_6F62,
+                },
+                GetEventDispatcherTarget(),
+                K_EVENT_HOT_KEY_EXCLUSIVE,
+                &mut hk_ref,
+            )
+        };
+        if rc == 0 {
+            if !hk_ref.is_null() {
+                unsafe {
+                    let _ = UnregisterEventHotKey(hk_ref);
+                }
+            }
+            return None;
+        }
+        if rc == EVENT_HOT_KEY_EXISTS_ERR {
+            return Some("已被 macOS 系统功能或其他应用独占注册".to_string());
         }
         None
     }
@@ -659,6 +767,22 @@ fn probe_candidate_live(
         };
     }
 
+    #[cfg(target_os = "macos")]
+    if let Some(reason) = macos_hotkeys::probe_exclusive_hotkey_conflict(&shortcut) {
+        let msg = format!("快捷键「{canonical}」{reason}");
+        return ShortcutCheckResult {
+            input: raw.to_string(),
+            normalized: Some(canonical),
+            valid: true,
+            available: false,
+            conflict: true,
+            conflict_source: Some("system_symbolic".to_string()),
+            conflict_reason: Some(msg.clone()),
+            suggested_shortcut: None,
+            message: msg,
+        };
+    }
+
     match app.global_shortcut().register(shortcut) {
         Ok(()) => {
             let _ = app.global_shortcut().unregister(shortcut);
@@ -711,20 +835,14 @@ fn find_first_available_fallback(
     None
 }
 
-pub async fn check_toggle_shortcut(
-    app: &AppHandle,
-    raw: &str,
-) -> ShortcutCheckResult {
+pub async fn check_toggle_shortcut(app: &AppHandle, raw: &str) -> ShortcutCheckResult {
     let runtime = app.state::<ShortcutRuntimeState>();
     let _op = runtime.op_lock.lock().await;
     let held = runtime.inner.lock().unwrap().active_shortcut.clone();
     let mut result = probe_candidate_live(app, raw, held.as_deref());
     if !result.available {
-        result.suggested_shortcut = find_first_available_fallback(
-            app,
-            result.normalized.as_deref(),
-            held.as_deref(),
-        );
+        result.suggested_shortcut =
+            find_first_available_fallback(app, result.normalized.as_deref(), held.as_deref());
     }
     result
 }
@@ -751,8 +869,14 @@ pub async fn resolve_toggle_shortcut_candidate(
         .as_deref()
         .and_then(|s| normalize_shortcut_string(s).ok());
     if let Some(best) = find_first_available_fallback(app, exclude.as_deref(), held.as_deref()) {
-        let message = match preferred.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(prev) => format!("检测到快捷键「{prev}」存在冲突，已自动选用无冲突快捷键「{best}」"),
+        let message = match preferred
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(prev) => {
+                format!("检测到快捷键「{prev}」存在冲突，已自动选用无冲突快捷键「{best}」")
+            }
             None => format!("已自动选用无冲突快捷键「{best}」"),
         };
         return ShortcutCheckResult {
@@ -1010,8 +1134,10 @@ mod tests {
         }
 
         assert!(normalize_shortcut_string("").is_err());
-        assert!(normalize_shortcut_string("KeyA").is_err());
-        assert!(normalize_shortcut_string("Shift+A").is_err());
+        assert_eq!(normalize_shortcut_string("KeyA").unwrap(), "A");
+        assert_eq!(normalize_shortcut_string("Shift+A").unwrap(), "Shift+A");
+        assert_eq!(normalize_shortcut_string("Numpad0").unwrap(), "Numpad0");
+        assert_eq!(normalize_shortcut_string("NumpadAdd").unwrap(), "NumpadAdd");
         assert!(normalize_shortcut_string("CommandOrControl+Escape").is_err());
         assert!(normalize_shortcut_string("F12").is_ok());
     }
@@ -1026,6 +1152,14 @@ mod tests {
 
             let (quit, _) = parse_and_validate_shortcut("Cmd+Q").unwrap();
             assert!(detect_static_and_system_conflict(&quit).is_some());
+
+            for safe in ["A", "C", "Q", "Shift+J", "F8"] {
+                let (sc, _) = parse_and_validate_shortcut(safe).unwrap();
+                assert!(
+                    detect_static_and_system_conflict(&sc).is_none(),
+                    "{safe} should not false-conflict with macOS Fn hotkeys"
+                );
+            }
         }
 
         let fallback = pick_non_conflicting_fallback_offline(Some(DEFAULT_TOGGLE_SHORTCUT));

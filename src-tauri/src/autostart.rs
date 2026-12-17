@@ -114,6 +114,47 @@ fn escape_xml(input: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unescape_xml(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn plist_is_enabled(raw: &str) -> bool {
+    let Some(run_at_load) = raw.find("<key>RunAtLoad</key>") else {
+        return false;
+    };
+    let after_run = &raw[run_at_load..];
+    let run_true = match (after_run.find("<true/>"), after_run.find("<false/>")) {
+        (Some(t), Some(f)) => t < f,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if !run_true {
+        return false;
+    }
+    let Some(pa) = raw.find("<key>ProgramArguments</key>") else {
+        return false;
+    };
+    let after_pa = &raw[pa..];
+    let Some(s_start) = after_pa.find("<string>") else {
+        return false;
+    };
+    let rest = &after_pa[s_start + 8..];
+    let Some(s_end) = rest.find("</string>") else {
+        return false;
+    };
+    let exe = unescape_xml(&rest[..s_end]);
+    !exe.is_empty() && Path::new(&exe).exists()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -163,10 +204,12 @@ pub fn get_status(data_dir: &Path) -> AutoStartStatus {
                 ),
             };
         };
-        let plist_exists = launch_agent_path().is_some_and(|p| p.exists());
+        let plist_active = launch_agent_path()
+            .and_then(|p| fs::read_to_string(&p).ok())
+            .is_some_and(|raw| plist_is_enabled(&raw));
         AutoStartStatus {
             supported: true,
-            enabled: pref && plist_exists,
+            enabled: pref && plist_active,
             reason: None,
         }
     }
@@ -174,10 +217,15 @@ pub fn get_status(data_dir: &Path) -> AutoStartStatus {
     #[cfg(target_os = "windows")]
     {
         let pref = read_preference(data_dir);
-        let registry_exists = windows_run_command().is_some();
+        let registry_valid = windows_run_command()
+            .and_then(|cmd| extract_windows_exe(&cmd))
+            .is_some_and(|exe| {
+                let clean = strip_windows_verbatim_raw(&exe);
+                !clean.is_empty() && Path::new(clean).exists()
+            });
         AutoStartStatus {
             supported: windows_exe_path().is_some(),
-            enabled: pref && registry_exists,
+            enabled: pref && registry_valid,
             reason: windows_exe_path().is_none().then_some(
                 "仅打包后的 Antigravity Hub.exe（非开发构建）支持配置开机自启动".to_string(),
             ),
@@ -289,6 +337,34 @@ fn windows_run_key() -> Result<winreg::RegKey, String> {
         .map_err(|e| format!("打开 Windows 开机启动注册表失败: {e}"))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_raw(raw: &str) -> &str {
+    if raw.starts_with(r"\\?\UNC\") {
+        return &raw[r"\\?\UNC".len()..];
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(raw)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_windows_exe(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        return rest
+            .split('"')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower.find(".exe") {
+        return Some(trimmed[..idx + 4].trim().to_owned());
+    }
+    trimmed.split_whitespace().next().map(str::to_owned)
+}
+
 #[cfg(target_os = "windows")]
 fn windows_run_command() -> Option<String> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
@@ -348,5 +424,24 @@ mod tests {
         assert!(plist.contains("<string>--autostart</string>"));
         assert!(plist.contains("A&amp;B &lt;App&gt;.app"));
         assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(!plist_is_enabled(&plist));
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_exe = dir.path().join("Antigravity Hub");
+        fs::write(&fake_exe, b"").unwrap();
+        let active_plist = render_launch_agent_plist(&fake_exe);
+        assert!(plist_is_enabled(&active_plist));
+        assert!(!plist_is_enabled(
+            &active_plist.replace("<true/>", "<false/>")
+        ));
+
+        assert_eq!(
+            extract_windows_exe(r#""\\?\C:\Program Files\Hub\hub.exe" --autostart"#).as_deref(),
+            Some(r"\\?\C:\Program Files\Hub\hub.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_raw(r"\\?\C:\Program Files\Hub\hub.exe"),
+            r"C:\Program Files\Hub\hub.exe"
+        );
     }
 }
