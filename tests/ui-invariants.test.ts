@@ -139,7 +139,7 @@ describe("UI visual and interaction invariants", () => {
       const healthyHtml = renderWithProviders(createElement(AccountView, baseProps));
       expect(healthyHtml).toContain("monochrome@example.com");
       expect(healthyHtml).not.toContain("ShouldNotReplaceEmail");
-      expect(healthyHtml).not.toMatch(/text-(?:rose|amber)-/);
+      expect(healthyHtml).not.toMatch(/text-status-(?:danger|warning)|text-(?:rose|amber)-/);
       // Healthy account must not show decorative colored status dots or accent color styling.
       expect(healthyHtml).not.toContain("#3B82F6");
 
@@ -149,7 +149,14 @@ describe("UI visual and interaction invariants", () => {
           account: { ...baseProps.account, healthStatus: "tos_violation" },
         })
       );
-      expect(issueHtml).toMatch(/text-rose-/);
+      expect(issueHtml).toContain("text-status-danger");
+      const warningHtml = renderWithProviders(
+        createElement(AccountView, {
+          ...baseProps,
+          account: { ...baseProps.account, healthStatus: "auth_expired" },
+        })
+      );
+      expect(warningHtml).toContain("text-status-warning");
     }
   });
 

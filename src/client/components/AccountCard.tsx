@@ -90,12 +90,12 @@ function issueTextClass(status: AccountHealthStatus): string {
   switch (status) {
     case "tos_violation":
     case "error":
-      return "text-rose-600 dark:text-rose-400";
+      return "text-status-danger";
     case "validation_required":
     case "auth_expired":
     case "rate_limited":
     case "proxy_error":
-      return "text-amber-600 dark:text-amber-400";
+      return "text-status-warning";
     default:
       return "text-foreground";
   }
@@ -498,7 +498,7 @@ function AccountActionCluster({
           aria-hidden="true"
           className={cn(
             "max-w-20 truncate text-[10.5px] leading-tight",
-            failed ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"
+            failed ? "text-status-danger" : "text-muted-foreground"
           )}
         >
           {statusLabel}
@@ -537,7 +537,7 @@ function AccountActionCluster({
               aria-hidden="true"
               className={cn(
                 checking && "motion-safe:animate-spin",
-                failed && "text-rose-600 dark:text-rose-400"
+                failed && "text-status-danger"
               )}
             />
           </button>

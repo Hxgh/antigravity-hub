@@ -308,21 +308,21 @@ export function formatHealthBadge(
 
   switch (status) {
     case "healthy":
-      return { label: m.healthy, variant: "success", dotClass: "bg-emerald-500" };
+      return { label: m.healthy, variant: "success", dotClass: "bg-status-success" };
     case "tos_violation":
-      return { label: m.tos_violation, variant: "destructive", dotClass: "bg-rose-500" };
+      return { label: m.tos_violation, variant: "destructive", dotClass: "bg-status-danger" };
     case "validation_required":
-      return { label: m.validation_required, variant: "warning", dotClass: "bg-amber-500" };
+      return { label: m.validation_required, variant: "warning", dotClass: "bg-status-warning" };
     case "auth_expired":
-      return { label: m.auth_expired, variant: "warning", dotClass: "bg-amber-500" };
+      return { label: m.auth_expired, variant: "warning", dotClass: "bg-status-warning" };
     case "rate_limited":
-      return { label: m.rate_limited, variant: "warning", dotClass: "bg-amber-500" };
+      return { label: m.rate_limited, variant: "warning", dotClass: "bg-status-warning" };
     case "proxy_error":
-      return { label: m.proxy_error, variant: "warning", dotClass: "bg-amber-500" };
+      return { label: m.proxy_error, variant: "warning", dotClass: "bg-status-warning" };
     case "disabled":
       return { label: m.disabled, variant: "secondary", dotClass: "bg-muted-foreground" };
     case "error":
-      return { label: m.error, variant: "destructive", dotClass: "bg-rose-500" };
+      return { label: m.error, variant: "destructive", dotClass: "bg-status-danger" };
     default:
       return { label: m.unchecked, variant: "outline", dotClass: "bg-muted-foreground/60" };
   }
@@ -385,9 +385,9 @@ export function maskUrlCredentials(raw: string): string {
 }
 
 export function quotaBarColor(remainingPercent: number): string {
-  if (remainingPercent < 10) return "bg-rose-500";
-  if (remainingPercent < 25) return "bg-amber-500";
-  return "bg-brand";
+  if (remainingPercent < 10) return "bg-status-danger";
+  if (remainingPercent < 25) return "bg-status-warning";
+  return "bg-foreground";
 }
 
 /** Smooth monotonic opacity curve for quota progress bar fill (0% -> 0.36, 100% -> 1.0). */

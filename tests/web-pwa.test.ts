@@ -11,7 +11,7 @@ function setupWorker() {
   const cache = { add: vi.fn().mockResolvedValue(undefined), match: vi.fn() };
   const caches = {
     open: vi.fn().mockResolvedValue(cache),
-    keys: vi.fn().mockResolvedValue(["ah-shell-v11", "ah-shell-v12", "another-app"]),
+    keys: vi.fn().mockResolvedValue(["ah-shell-v12", "ah-shell-v13", "another-app"]),
     delete: vi.fn().mockResolvedValue(true),
   };
   const skipWaiting = vi.fn();
@@ -51,7 +51,7 @@ describe("PWA service worker", () => {
     expect(request.url).toBe(origin + "/offline.html");
     expect(request.credentials).toBe("omit");
     expect(request.redirect).toBe("error");
-    expect(caches.delete).toHaveBeenCalledExactlyOnceWith("ah-shell-v11");
+    expect(caches.delete).toHaveBeenCalledExactlyOnceWith("ah-shell-v12");
     expect(skipWaiting).toHaveBeenCalledTimes(1);
     expect(claim).toHaveBeenCalledTimes(1);
   });

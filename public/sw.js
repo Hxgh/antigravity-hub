@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "ah-shell-";
-const SHELL_CACHE = CACHE_PREFIX + "v12";
+const SHELL_CACHE = CACHE_PREFIX + "v13";
 const OFFLINE_PAGE = "/offline.html";
 const APP_ENTRY_PATHS = new Set(["/", "/index.html"]);
 

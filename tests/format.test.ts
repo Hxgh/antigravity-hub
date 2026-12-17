@@ -52,9 +52,14 @@ describe("client format, i18n, theme, and ui preference helpers", () => {
     expect(formatHealthBadge("tos_violation")).toEqual({
       label: "403 TOS",
       variant: "destructive",
-      dotClass: "bg-rose-500",
+      dotClass: "bg-status-danger",
     });
-    expect(formatHealthBadge("validation_required").variant).toBe("warning");
+    expect(formatHealthBadge("validation_required")).toMatchObject({
+      variant: "warning",
+      dotClass: "bg-status-warning",
+    });
+    expect(formatHealthBadge("healthy").dotClass).toBe("bg-status-success");
+    expect(formatHealthBadge("unchecked").dotClass).toBe("bg-muted-foreground/60");
   });
 
   it("defaults locale, theme to system, and view mode to grid", () => {
@@ -69,9 +74,9 @@ describe("client format, i18n, theme, and ui preference helpers", () => {
   });
 
   it("picks quota bar colors, smooth opacities, unified T3 naming presets, and recommended uniform accents", () => {
-    expect(quotaBarColor(80)).toBe("bg-brand");
-    expect(quotaBarColor(20)).toBe("bg-amber-500");
-    expect(quotaBarColor(5)).toBe("bg-rose-500");
+    expect(quotaBarColor(25)).toBe("bg-foreground");
+    expect(quotaBarColor(10)).toBe("bg-status-warning");
+    expect(quotaBarColor(5)).toBe("bg-status-danger");
 
     expect(quotaBarOpacity(0)).toBe(0.36);
     expect(quotaBarOpacity(100)).toBe(1);
