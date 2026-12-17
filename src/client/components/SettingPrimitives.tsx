@@ -32,7 +32,7 @@ export function SettingGroup({
       )}
       <div
         className={cn(
-          "divide-y divide-border overflow-hidden rounded-lg border border-border bg-card",
+          "divide-y divide-border overflow-hidden rounded-[11px] border border-border bg-card",
           className
         )}
       >
@@ -66,10 +66,10 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "px-3.5 py-2.5 text-xs",
+        "min-h-14 px-3.5 py-2.5 text-xs",
         stack
           ? "flex flex-col gap-2"
-          : "flex flex-wrap items-center justify-between gap-x-3 gap-y-2",
+          : "flex flex-wrap items-center justify-between gap-x-4 gap-y-2",
         className
       )}
     >

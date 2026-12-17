@@ -50,7 +50,7 @@ export const DialogContent = React.forwardRef<
         ref={ref}
         aria-describedby={undefined}
         className={cn(
-          "ah-enter fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border bg-card text-card-foreground shadow-xl focus:outline-none",
+          "ah-enter fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-card-foreground focus:outline-none",
           className
         )}
         onOpenAutoFocus={(event) => {

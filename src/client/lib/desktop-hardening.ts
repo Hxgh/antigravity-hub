@@ -1,3 +1,5 @@
+import { hardenDesktop } from "../kit/panel";
+
 export interface ShortcutEventLike {
   key: string;
   metaKey?: boolean;
@@ -10,6 +12,7 @@ export interface ShortcutEventLike {
 const BLOCKED_MODIFIER_KEYS = new Set([
   "r",
   "p",
+  "f",
   "s",
   "u",
   "g",
@@ -30,13 +33,13 @@ function hasClosestMethod(target: unknown): target is Element {
 }
 
 export function isRecordingShortcutTarget(target: EventTarget | null | undefined): boolean {
-  if (hasClosestMethod(target) && target.closest('[data-shortcut-recording="true"]')) {
+  if (hasClosestMethod(target) && target.closest('.is-recording, [data-shortcut-recording="true"]')) {
     return true;
   }
   if (
     typeof document !== "undefined" &&
     typeof document.querySelector === "function" &&
-    document.querySelector('[data-shortcut-recording="true"]')
+    document.querySelector('.is-recording, [data-shortcut-recording="true"]')
   ) {
     return true;
   }
@@ -77,33 +80,12 @@ export function shouldAllowContextMenuTarget(target: EventTarget | null | undefi
   if (!hasClosestMethod(target)) return false;
   return Boolean(
     target.closest(
-      'input, textarea, select, [contenteditable=""], [contenteditable="true"]'
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-allow-contextmenu]'
     )
   );
 }
 
 export function installDesktopHardening(isDesktop: boolean): () => void {
-  if (!isDesktop || typeof window === "undefined" || typeof window.addEventListener !== "function") {
-    return () => {};
-  }
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (shouldBlockDesktopShortcut(event, isDesktop)) {
-      event.preventDefault();
-    }
-  };
-
-  const onContextMenu = (event: MouseEvent) => {
-    if (!shouldAllowContextMenuTarget(event.target)) {
-      event.preventDefault();
-    }
-  };
-
-  window.addEventListener("keydown", onKeyDown, { capture: true });
-  window.addEventListener("contextmenu", onContextMenu);
-
-  return () => {
-    window.removeEventListener?.("keydown", onKeyDown, { capture: true });
-    window.removeEventListener?.("contextmenu", onContextMenu);
-  };
+  if (!isDesktop) return () => {};
+  return hardenDesktop();
 }

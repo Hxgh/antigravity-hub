@@ -120,7 +120,7 @@ export function IntegrationsSection({
             value={t3ApplyStrategy}
             disabled={Boolean(busyAction)}
             onChange={(e) => onT3ApplyStrategyChange(e.target.value as T3ApplyStrategy)}
-            className="w-auto min-w-[11rem] max-w-full"
+            className="h-8 w-[var(--kit-control-w)] max-w-full"
           >
             {(Object.keys(t.t3Apply.strategies) as T3ApplyStrategy[]).map((strategy) => (
               <option key={strategy} value={strategy}>

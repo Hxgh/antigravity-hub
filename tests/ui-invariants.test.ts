@@ -232,6 +232,8 @@ describe("UI visual and interaction invariants", () => {
       })
     );
 
+    expect(MESSAGES["zh-CN"].modals.settingsTitle).toBe("设置");
+
     // Paths must not be rendered inside editable <input> fields.
     expect(html).not.toMatch(/<input[^>]+value="\/fixture\/(?:data|agy|t3)"/);
     expect(html).not.toMatch(/oauth.*client.*secret/i);
@@ -288,11 +290,67 @@ describe("UI visual and interaction invariants", () => {
     expect(t3SectionSrc).toContain("t.t3Apply.lockUnlinked");
   });
 
-  it("preserves monochrome palette tokens and 52px topbar height in index.css", () => {
+  it("aligns monochrome kit/theme.css tokens, flat border layering, and settings/topbar layout", () => {
     const css = readFileSync(new URL("../src/client/index.css", import.meta.url), "utf8");
-    expect(css).toContain("--bg: #f7f7f5;");
-    expect(css).toContain("--bg: #0c0d0c;");
-    expect(css).toContain("--topbar-height: 52px;");
+    const kitTheme = readFileSync(new URL("../src/client/kit/theme.css", import.meta.url), "utf8");
+    expect(kitTheme).toContain("--kit-paper: #fafafa;");
+    expect(kitTheme).toContain("--kit-bg: light-dark(var(--kit-paper), #090909);");
+    expect(kitTheme).toContain("--kit-title-height: 52px;");
+    expect(kitTheme).toContain(':root[data-header="compact"]');
+
+    expect(css).toContain('@import "./kit/theme.css";');
+    expect(css).toContain("--bg: var(--kit-bg);");
+    expect(css).toContain("--topbar-height: var(--kit-bar-height);");
+    expect(css).toContain("--line-strong: var(--kit-edge);");
+    expect(css).toContain("var(--kit-mac-inset)");
+    expect(css).toContain("var(--kit-mac-sep)");
+    expect(css).not.toContain("#f7f7f5");
+    expect(css).not.toContain("#0c0d0c");
+    expect(css).not.toContain("#f2efe9");
+    expect(css).not.toContain("#059669");
+    expect(css).not.toContain("--shadow-xs");
+    expect(css).not.toContain("box-shadow");
+
+    for (const rel of [
+      "../src/client/components/ui/card.tsx",
+      "../src/client/components/ui/dialog.tsx",
+      "../src/client/components/ui/dropdown-menu.tsx",
+      "../src/client/components/ui/toast.tsx",
+      "../src/client/components/ui/tooltip.tsx",
+      "../src/client/components/ui/input.tsx",
+      "../src/client/components/ui/switch.tsx",
+      "../src/client/components/ui/checkbox.tsx",
+      "../src/client/components/WebAuthGate.tsx",
+      "../src/client/components/settings/ShortcutField.tsx",
+    ]) {
+      const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+      expect(src).not.toMatch(/\bshadow-(?:2xs|xs|sm|md|lg|xl)\b/);
+    }
+
+    for (const rel of [
+      "../src/client/components/ui/dialog.tsx",
+      "../src/client/components/ui/dropdown-menu.tsx",
+      "../src/client/components/ui/toast.tsx",
+      "../src/client/components/ui/tooltip.tsx",
+    ]) {
+      const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+      expect(src).toContain("border-line-strong");
+    }
+
+    const primitivesSrc = readFileSync(new URL("../src/client/components/SettingPrimitives.tsx", import.meta.url), "utf8");
+    expect(primitivesSrc).toContain("min-h-14");
+
+    const settingsSrc = readFileSync(new URL("../src/client/components/SettingsModal.tsx", import.meta.url), "utf8");
+    expect(settingsSrc).toContain("t.modals.appearanceLabel");
+    expect(settingsSrc).toContain("t.modals.languageLabel");
+    expect(settingsSrc).toContain("t.modals.headerStyleLabel");
+    expect(settingsSrc).toContain("w-[var(--kit-control-w)]");
+
+    const topBarSrc = readFileSync(new URL("../src/client/components/AppTopBar.tsx", import.meta.url), "utf8");
+    expect(topBarSrc).not.toContain("DropdownMenu");
+    expect(topBarSrc).not.toContain("Languages");
+    expect(topBarSrc).not.toContain("themeMenuLabel");
+    expect(topBarSrc).not.toContain("langLabel");
   });
 
   it("keeps notice, badge, toast, filter tabs, and dialogs on restrained semantic status tokens", () => {

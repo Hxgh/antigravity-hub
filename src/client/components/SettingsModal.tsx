@@ -33,6 +33,7 @@ import {
   revokeWebDevice,
   rotateWebDeviceKey,
   setAutoStartEnabled,
+  setHeaderStyleNative,
   startWebServer,
   stopWebServer,
   subscribeWindowSizeChanged,
@@ -41,8 +42,20 @@ import {
   updateWebServerConfig,
 } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
-import { interpolate, useI18n } from "../lib/i18n";
+import { interpolate, useI18n, type LocalePreference } from "../lib/i18n";
 import { DEFAULT_TOGGLE_SHORTCUT, formatShortcutReadable } from "../lib/shortcut";
+import {
+  applyThemeToDocument,
+  getInitialThemeMode,
+  useOptionalTheme,
+  type ThemeMode,
+} from "../lib/theme";
+import {
+  applyHeaderStyleToDocument,
+  getInitialHeaderStyle,
+  useOptionalUiPrefs,
+  type HeaderStyle,
+} from "../lib/ui-prefs";
 import {
   getUpdatePercent,
   isActionableUpdateState,
@@ -140,7 +153,30 @@ export function SettingsModal({
   onNotice,
   onOpenUpdate,
 }: SettingsModalProps) {
-  const { t } = useI18n();
+  const { preference, setPreference, t } = useI18n();
+  const themeCtx = useOptionalTheme();
+  const [fallbackThemeMode, setFallbackThemeMode] = useState<ThemeMode>(getInitialThemeMode);
+  const themeMode = themeCtx?.mode ?? fallbackThemeMode;
+  const handleThemeChange = (next: ThemeMode) => {
+    if (themeCtx) {
+      themeCtx.setMode(next);
+    } else {
+      setFallbackThemeMode(next);
+      applyThemeToDocument(next);
+    }
+  };
+  const uiPrefsCtx = useOptionalUiPrefs();
+  const [fallbackHeaderStyle, setFallbackHeaderStyle] = useState<HeaderStyle>(getInitialHeaderStyle);
+  const headerStyle = uiPrefsCtx?.headerStyle ?? fallbackHeaderStyle;
+  const handleHeaderStyleChange = (next: HeaderStyle) => {
+    if (uiPrefsCtx) {
+      uiPrefsCtx.setHeaderStyle(next);
+    } else {
+      const resolved = applyHeaderStyleToDocument(next);
+      setFallbackHeaderStyle(resolved);
+      void setHeaderStyleNative(resolved).catch(() => {});
+    }
+  };
   const isDesktop = isTauriRuntime();
   const t3ApplyLimitHintId = useId();
   const t3ApplyMinQuotaHintId = useId();
@@ -918,6 +954,58 @@ export function SettingsModal({
 
                   <SettingGroup>
                     <SettingRow
+                      title={t.modals.appearanceLabel}
+                      description={t.modals.appearanceHint}
+                    >
+                      <Select
+                        aria-label={t.modals.appearanceLabel}
+                        value={themeMode}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) => handleThemeChange(e.target.value as ThemeMode)}
+                        className="h-8 w-[var(--kit-control-w)] max-w-full"
+                      >
+                        <option value="system">{t.themeSystem}</option>
+                        <option value="light">{t.themeLight}</option>
+                        <option value="dark">{t.themeDark}</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t.modals.languageLabel}
+                      description={isDesktop ? t.modals.languageHint : t.modals.languageHintWeb}
+                    >
+                      <Select
+                        aria-label={t.modals.languageLabel}
+                        value={preference}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) => setPreference(e.target.value as LocalePreference)}
+                        className="h-8 w-[var(--kit-control-w)] max-w-full"
+                      >
+                        <option value="system">{t.langSystem}</option>
+                        <option value="zh-CN">简体中文</option>
+                        <option value="en-US">English</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t.modals.headerStyleLabel}
+                      description={t.modals.headerStyleHint}
+                    >
+                      <Select
+                        aria-label={t.modals.headerStyleLabel}
+                        value={headerStyle}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) => handleHeaderStyleChange(e.target.value as HeaderStyle)}
+                        className="h-8 w-[var(--kit-control-w)] max-w-full"
+                      >
+                        <option value="standard">{t.modals.headerStyleStandard}</option>
+                        <option value="compact">{t.modals.headerStyleCompact}</option>
+                      </Select>
+                    </SettingRow>
+                  </SettingGroup>
+
+                  <SettingGroup>
+                    <SettingRow
                       title={t.modals.closeBehaviorLabel}
                       description={
                         closeToTray
@@ -930,7 +1018,7 @@ export function SettingsModal({
                         value={closeToTray ? "tray" : "quit"}
                         disabled={Boolean(busyAction)}
                         onChange={(e) => setCloseToTray(e.target.value === "tray")}
-                        className="w-auto min-w-[10rem] max-w-full"
+                        className="h-8 w-[var(--kit-control-w)] max-w-full"
                       >
                         <option value="tray">{t.modals.closeBehaviorTray}</option>
                         <option value="quit">{t.modals.closeBehaviorQuit}</option>
@@ -1008,8 +1096,8 @@ export function SettingsModal({
                           <Button
                             type="button"
                             variant="outline"
-                            size="sm"
-                            className="gap-1.5 text-xs"
+                            size="default"
+                            className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
                             disabled={
                               Boolean(busyAction) || !windowSize || windowSize.isDefault
                             }
@@ -1267,8 +1355,8 @@ export function SettingsModal({
                         isActionableUpdateState(updateState) && onOpenUpdate ? (
                           <Button
                             type="button"
-                            size="sm"
-                            className="gap-1.5 text-xs"
+                            size="default"
+                            className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
                             onClick={onOpenUpdate}
                           >
                             <span>
@@ -1289,8 +1377,8 @@ export function SettingsModal({
                           <Button
                             type="button"
                             variant="outline"
-                            size="sm"
-                            className="gap-1.5 text-xs"
+                            size="default"
+                            className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
                             disabled={
                               Boolean(busyAction) || updateState.status === "checking"
                             }
@@ -1322,12 +1410,12 @@ export function SettingsModal({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
-                        className="gap-1.5 text-xs"
+                        size="default"
+                        className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
                         onClick={() => void openUpdateReleaseUrl(RELEASES_PAGE_URL)}
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
-                        <span>{t.modals.updateOpenRelease}</span>
+                        <span>{t.modals.aboutOpenGithub}</span>
                       </Button>
                     </SettingRow>
                   </SettingGroup>

@@ -1,10 +1,7 @@
 import { isTauriRuntime } from "../api";
+import { isMacPlatform, isWindowsPlatform } from "../kit/panel";
 
 export type HostPlatform = "macos" | "windows" | "desktop" | "web";
-
-type NavigatorPlatform = Navigator & {
-  userAgentData?: { platform?: string };
-};
 
 /**
  * Detect the host OS from the WebView navigator. Tauri's runtime marker only
@@ -13,6 +10,12 @@ type NavigatorPlatform = Navigator & {
 export function detectDesktopPlatform(
   platformSource?: string | null
 ): Exclude<HostPlatform, "web"> {
+  if (platformSource === undefined) {
+    if (typeof navigator === "undefined") return "desktop";
+    if (isMacPlatform()) return "macos";
+    if (isWindowsPlatform()) return "windows";
+    return "desktop";
+  }
   const source = platformSource?.trim() || "";
   if (/mac/i.test(source)) return "macos";
   if (/win/i.test(source)) return "windows";
@@ -21,9 +24,5 @@ export function detectDesktopPlatform(
 
 export function detectHostPlatform(): HostPlatform {
   if (!isTauriRuntime()) return "web";
-
-  if (typeof navigator === "undefined") return "desktop";
-  const nav = navigator as NavigatorPlatform;
-  const source = nav.userAgentData?.platform ?? nav.platform ?? nav.userAgent;
-  return detectDesktopPlatform(source);
+  return detectDesktopPlatform();
 }

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -12,11 +13,18 @@ use crate::window_state::{
 
 pub const MAIN_TRAY_ID: &str = "main-tray";
 
+struct TrayItems {
+    show: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
 pub struct DesktopRuntimeState {
     pub close_to_tray: AtomicBool,
     pub explicit_quit: AtomicBool,
+    pub compact_header: AtomicBool,
     pub data_dir: PathBuf,
     pub tracker: WindowStateTracker,
+    tray_items: Mutex<Option<TrayItems>>,
 }
 
 impl DesktopRuntimeState {
@@ -24,9 +32,19 @@ impl DesktopRuntimeState {
         Self {
             close_to_tray: AtomicBool::new(close_to_tray),
             explicit_quit: AtomicBool::new(false),
+            compact_header: AtomicBool::new(false),
             data_dir,
             tracker,
+            tray_items: Mutex::new(None),
         }
+    }
+}
+
+pub fn localized_tray_labels(language: &str) -> (&'static str, &'static str) {
+    if language.trim().to_ascii_lowercase().starts_with("zh") {
+        ("打开 Antigravity Hub", "退出 Antigravity Hub")
+    } else {
+        ("Open Antigravity Hub", "Quit Antigravity Hub")
     }
 }
 
@@ -37,6 +55,15 @@ pub fn setup_tray(app: &AppHandle, initial_visible: bool) -> tauri::Result<()> {
     let quit_item =
         MenuItem::with_id(app, "tray_quit", "退出 Antigravity Hub", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
+
+    if let Some(runtime) = app.try_state::<DesktopRuntimeState>() {
+        if let Ok(mut guard) = runtime.tray_items.lock() {
+            *guard = Some(TrayItems {
+                show: show_item,
+                quit: quit_item,
+            });
+        }
+    }
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
 
@@ -77,6 +104,21 @@ pub fn sync_tray_preference(app: &AppHandle, close_to_tray: bool) {
     let _ = app.run_on_main_thread(move || {
         if let Some(tray) = handle.tray_by_id(MAIN_TRAY_ID) {
             let _ = tray.set_visible(close_to_tray);
+        }
+    });
+}
+
+pub fn set_tray_language(app: &AppHandle, language: &str) {
+    let (show_label, quit_label) = localized_tray_labels(language);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(runtime) = handle.try_state::<DesktopRuntimeState>() {
+            if let Ok(guard) = runtime.tray_items.lock() {
+                if let Some(items) = guard.as_ref() {
+                    let _ = items.show.set_text(show_label);
+                    let _ = items.quit.set_text(quit_label);
+                }
+            }
         }
     });
 }
@@ -166,7 +208,13 @@ fn open_or_focus_main_window_on_main_thread(handle: &AppHandle) {
 
     if let Ok(win) = builder.build() {
         #[cfg(target_os = "macos")]
-        crate::macos_window::configure_window(&win);
+        {
+            let compact_header = handle
+                .try_state::<DesktopRuntimeState>()
+                .map(|rt| rt.compact_header.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            crate::macos_window::configure_window_with_compact(&win, compact_header);
+        }
 
         if let Some(runtime) = handle.try_state::<DesktopRuntimeState>() {
             restore_window_state(&win, &runtime.data_dir);

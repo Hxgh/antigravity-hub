@@ -610,3 +610,38 @@ pub async fn reset_window_size(
     let _ = app.emit("window-size-changed", &info);
     Ok(info)
 }
+
+#[tauri::command]
+pub async fn set_tray_language(app: AppHandle, language: String) -> Result<(), String> {
+    crate::tray::set_tray_language(&app, &language);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_header_style(
+    app: AppHandle,
+    runtime: State<'_, crate::tray::DesktopRuntimeState>,
+    style: String,
+) -> Result<String, String> {
+    let normalized = if style == "compact" {
+        "compact"
+    } else {
+        "standard"
+    };
+    let compact = normalized == "compact";
+    runtime
+        .compact_header
+        .store(compact, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = handle.get_webview_window("main") {
+                crate::macos_window::set_compact_header(&win, compact);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(normalized.to_string())
+}

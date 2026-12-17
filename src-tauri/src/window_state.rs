@@ -9,19 +9,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Position, Size, WebviewWindow};
 
 use crate::fs_safe::{ensure_dir_0700, write_file_atomic_0600, write_json_atomic_0600};
+use crate::kit::window as kit_window;
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1120;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 740;
 const MIN_WINDOW_SIZE: (u32, u32) = (420, 540);
 const MAX_WINDOW_SIZE: (u32, u32) = (3840, 2400);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LogicalRect {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -68,12 +61,12 @@ pub fn save_window_state(data_dir: &Path, state: &SavedWindowState) {
     }
 }
 
-fn monitor_to_work_rect(monitor: tauri::Monitor) -> LogicalRect {
+fn monitor_to_work_rect(monitor: tauri::Monitor) -> kit_window::Rect {
     let scale = monitor.scale_factor().max(0.5);
     let wa = monitor.work_area();
     let pos = wa.position.to_logical::<i32>(scale);
     let size = wa.size.to_logical::<u32>(scale);
-    LogicalRect {
+    kit_window::Rect {
         x: pos.x,
         y: pos.y,
         width: size.width.max(1),
@@ -81,66 +74,40 @@ fn monitor_to_work_rect(monitor: tauri::Monitor) -> LogicalRect {
     }
 }
 
-fn intersection_area(a: LogicalRect, b: LogicalRect) -> u64 {
-    let a_r = i64::from(a.x) + i64::from(a.width);
-    let b_r = i64::from(b.x) + i64::from(b.width);
-    let a_b = i64::from(a.y) + i64::from(a.height);
-    let b_b = i64::from(b.y) + i64::from(b.height);
-    let left = i64::from(a.x).max(i64::from(b.x));
-    let top = i64::from(a.y).max(i64::from(b.y));
-    let w = (a_r.min(b_r) - left).max(0) as u64;
-    let h = (a_b.min(b_b) - top).max(0) as u64;
-    w * h
-}
+fn resolve_restored_rect(
+    saved: &SavedWindowState,
+    scale: f64,
+    monitors: &[kit_window::Rect],
+    fallback_work: kit_window::Rect,
+) -> (kit_window::Rect, bool) {
+    let scale = scale.max(0.5);
+    let (cand_x, cand_y, cand_w, cand_h) = if saved.logical == Some(true) {
+        (saved.x, saved.y, saved.width, saved.height)
+    } else {
+        (
+            (f64::from(saved.x) / scale).round() as i32,
+            (f64::from(saved.y) / scale).round() as i32,
+            ((f64::from(saved.width) / scale).round() as u32).max(1),
+            ((f64::from(saved.height) / scale).round() as u32).max(1),
+        )
+    };
 
-fn intersects_any(saved: LogicalRect, monitors: &[LogicalRect]) -> bool {
-    let req_w = u64::from(saved.width.min(48));
-    let req_h = u64::from(saved.height.min(48));
-    monitors.iter().any(|&m| {
-        let left = i64::from(saved.x).max(i64::from(m.x));
-        let top = i64::from(saved.y).max(i64::from(m.y));
-        let right =
-            (i64::from(saved.x) + i64::from(saved.width)).min(i64::from(m.x) + i64::from(m.width));
-        let bottom = (i64::from(saved.y) + i64::from(saved.height))
-            .min(i64::from(m.y) + i64::from(m.height));
-        let w = (right - left).max(0) as u64;
-        let h = (bottom - top).max(0) as u64;
-        w >= req_w && h >= req_h
-    })
-}
-
-fn clamp_to_work(saved: LogicalRect, work: LogicalRect) -> LogicalRect {
-    let min_w = MIN_WINDOW_SIZE.0.min(work.width);
-    let min_h = MIN_WINDOW_SIZE.1.min(work.height);
-    let width = saved.width.clamp(min_w, work.width);
-    let height = saved.height.clamp(min_h, work.height);
-    let max_x = work.x + work.width.saturating_sub(width) as i32;
-    let max_y = work.y + work.height.saturating_sub(height) as i32;
-    LogicalRect {
-        x: saved.x.clamp(work.x, max_x),
-        y: saved.y.clamp(work.y, max_y),
-        width,
-        height,
-    }
-}
-
-fn center_in_work(size: (u32, u32), work: LogicalRect) -> LogicalRect {
-    let width = size.0.clamp(MIN_WINDOW_SIZE.0.min(work.width), work.width);
-    let height = size
-        .1
-        .clamp(MIN_WINDOW_SIZE.1.min(work.height), work.height);
-    let x = work.x + (work.width.saturating_sub(width) / 2) as i32;
-    let y = work.y + (work.height.saturating_sub(height) / 2) as i32;
-    LogicalRect {
-        x,
-        y,
-        width,
-        height,
-    }
+    kit_window::compute_restore(
+        kit_window::Bounds {
+            x: Some(cand_x),
+            y: Some(cand_y),
+            width: cand_w.clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
+            height: cand_h.clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
+            maximized: saved.maximized,
+        },
+        monitors,
+        Some(fallback_work),
+        MIN_WINDOW_SIZE,
+    )
 }
 
 pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
-    let monitors: Vec<LogicalRect> = win
+    let monitors: Vec<kit_window::Rect> = win
         .available_monitors()
         .unwrap_or_default()
         .into_iter()
@@ -152,7 +119,7 @@ pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
         .flatten()
         .map(monitor_to_work_rect)
         .or_else(|| monitors.first().copied())
-        .unwrap_or(LogicalRect {
+        .unwrap_or(kit_window::Rect {
             x: 0,
             y: 0,
             width: 1440,
@@ -160,7 +127,8 @@ pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
         });
 
     let Some(saved) = load_window_state(data_dir) else {
-        let centered = center_in_work((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), fallback_work);
+        let centered =
+            kit_window::center_in_work((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), fallback_work);
         let _ = win.set_size(Size::Logical(LogicalSize::new(
             f64::from(centered.width),
             f64::from(centered.height),
@@ -172,39 +140,8 @@ pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
         return;
     };
 
-    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
-    let candidate = if saved.logical == Some(true) {
-        LogicalRect {
-            x: saved.x,
-            y: saved.y,
-            width: saved.width,
-            height: saved.height,
-        }
-    } else {
-        LogicalRect {
-            x: (f64::from(saved.x) / scale).round() as i32,
-            y: (f64::from(saved.y) / scale).round() as i32,
-            width: ((f64::from(saved.width) / scale).round() as u32).max(1),
-            height: ((f64::from(saved.height) / scale).round() as u32).max(1),
-        }
-    };
-
-    let rect = if intersects_any(candidate, &monitors) {
-        let work = monitors
-            .iter()
-            .copied()
-            .max_by_key(|&m| intersection_area(candidate, m))
-            .unwrap_or(fallback_work);
-        clamp_to_work(candidate, work)
-    } else {
-        center_in_work(
-            (
-                candidate.width.clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
-                candidate.height.clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
-            ),
-            fallback_work,
-        )
-    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let (rect, should_maximize) = resolve_restored_rect(&saved, scale, &monitors, fallback_work);
 
     let _ = win.set_size(Size::Logical(LogicalSize::new(
         f64::from(rect.width),
@@ -214,7 +151,7 @@ pub fn restore_window_state(win: &WebviewWindow, data_dir: &Path) {
         f64::from(rect.x),
         f64::from(rect.y),
     )));
-    if saved.maximized {
+    if should_maximize {
         let _ = win.maximize();
     }
 }
@@ -270,10 +207,7 @@ impl WindowStateTracker {
             };
             let lpos = pos.to_logical::<i32>(scale);
             let lsize = size.to_logical::<u32>(scale);
-            if lsize.width < MIN_WINDOW_SIZE.0
-                || lsize.height < MIN_WINDOW_SIZE.1
-                || lsize.width > MAX_WINDOW_SIZE.0
-                || lsize.height > MAX_WINDOW_SIZE.1
+            if !kit_window::is_valid_size(lsize.width, lsize.height, MIN_WINDOW_SIZE, MAX_WINDOW_SIZE)
             {
                 return;
             }
@@ -296,8 +230,11 @@ impl WindowStateTracker {
 
 pub fn build_window_size_info(width: u32, height: u32, maximized: bool) -> WindowSizeInfo {
     let is_default = !maximized
-        && width.abs_diff(DEFAULT_WINDOW_WIDTH) <= 2
-        && height.abs_diff(DEFAULT_WINDOW_HEIGHT) <= 2;
+        && kit_window::is_default_size(
+            width,
+            height,
+            (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+        );
     WindowSizeInfo {
         width,
         height,
@@ -417,5 +354,63 @@ mod tests {
 
         let resized = build_window_size_info(1280, 860, false);
         assert!(!resized.is_default);
+    }
+
+    #[test]
+    fn resolve_restored_rect_clamps_on_screen_and_recenters_off_screen() {
+        let primary = kit_window::Rect {
+            x: 0,
+            y: 25,
+            width: 1440,
+            height: 875,
+        };
+        let monitors = [primary];
+
+        let on_screen = SavedWindowState {
+            x: 1300,
+            y: 50,
+            width: 1120,
+            height: 740,
+            maximized: false,
+            logical: Some(true),
+        };
+        let (rect, maxed) = resolve_restored_rect(&on_screen, 2.0, &monitors, primary);
+        assert!(!maxed);
+        assert_eq!(rect.x, 320);
+        assert_eq!(rect.y, 50);
+        assert_eq!((rect.width, rect.height), (1120, 740));
+
+        let off_screen = SavedWindowState {
+            x: 4000,
+            y: 2000,
+            width: 960,
+            height: 640,
+            maximized: true,
+            logical: Some(true),
+        };
+        let (centered, maxed) = resolve_restored_rect(&off_screen, 1.0, &monitors, primary);
+        assert!(maxed);
+        assert_eq!(centered.x, 240);
+        assert_eq!(centered.y, 25 + (875 - 640) / 2);
+        assert_eq!((centered.width, centered.height), (960, 640));
+
+        let legacy_physical = SavedWindowState {
+            x: 200,
+            y: 200,
+            width: 2240,
+            height: 1480,
+            maximized: false,
+            logical: None,
+        };
+        let (scaled, _) = resolve_restored_rect(&legacy_physical, 2.0, &monitors, primary);
+        assert_eq!(
+            scaled,
+            kit_window::Rect {
+                x: 100,
+                y: 100,
+                width: 1120,
+                height: 740,
+            }
+        );
     }
 }

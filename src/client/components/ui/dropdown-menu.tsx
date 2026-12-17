@@ -18,7 +18,7 @@ export const DropdownMenuContent = React.forwardRef<
       sideOffset={sideOffset}
       align={align}
       className={cn(
-        "ah-enter z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-36 max-w-[min(22rem,var(--radix-dropdown-menu-content-available-width))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg",
+        "ah-enter z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-36 max-w-[min(22rem,var(--radix-dropdown-menu-content-available-width))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-line-strong bg-popover p-1 text-popover-foreground",
         className
       )}
       {...props}

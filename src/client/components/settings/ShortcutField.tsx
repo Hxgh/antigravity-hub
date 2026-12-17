@@ -206,7 +206,7 @@ export function ShortcutField({
                 {keyParts.map((part, idx) => (
                   <kbd
                     key={`${part}-${idx}`}
-                    className="inline-flex min-w-[1.5rem] items-center justify-center rounded border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-2xs"
+                    className="inline-flex min-w-[1.5rem] items-center justify-center rounded border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground"
                   >
                     {part}
                   </kbd>

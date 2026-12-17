@@ -873,3 +873,17 @@ export function subscribeWindowSizeChanged(onChange: (info: WindowSizeInfo) => v
     unlisten?.();
   };
 }
+
+export function setTrayLanguage(language: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve();
+  }
+  return invoke<void>("set_tray_language", { language });
+}
+
+export function setHeaderStyleNative(style: "standard" | "compact"): Promise<void> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve();
+  }
+  return invoke<string>("set_header_style", { style }).then(() => {});
+}

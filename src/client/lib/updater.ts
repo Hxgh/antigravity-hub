@@ -10,6 +10,14 @@ import {
   pauseUpdateDownload as apiPauseUpdateDownload,
   subscribeUpdateState,
 } from "../api";
+import {
+  formatBytes,
+  formatShortDate,
+  getUpdatePercent as kitGetUpdatePercent,
+  isActionableUpdateState as kitIsActionableUpdateState,
+  shouldRecheckUpdate,
+  startUpdateLifecycle,
+} from "../kit/panel";
 
 export const RELEASES_PAGE_URL = "https://github.com/Hxgh/antigravity-hub/releases";
 export const STARTUP_CHECK_DELAY_MS = 2_000;
@@ -18,7 +26,6 @@ export const RESUME_RECHECK_INTERVAL_MS = 30 * 60 * 1_000;
 export const RESUME_IDLE_DELAY_MS = 10_000;
 
 let currentState: UpdateState = { status: "idle" };
-let lastCheckStartedAtMs = 0;
 const listeners = new Set<() => void>();
 
 function notifyListeners() {
@@ -52,14 +59,7 @@ export function useUpdaterState(): UpdateState {
 }
 
 export function isActionableUpdateState(u: UpdateState): boolean {
-  return (
-    u.status === "available" ||
-    u.status === "downloading" ||
-    u.status === "paused" ||
-    u.status === "ready" ||
-    u.status === "installing" ||
-    (u.status === "error" && u.stage !== "check")
-  );
+  return kitIsActionableUpdateState(u);
 }
 
 export function getUpdateProgressFraction(u: UpdateState): number {
@@ -74,30 +74,20 @@ export function getUpdateProgressFraction(u: UpdateState): number {
 }
 
 export function getUpdatePercent(u: UpdateState): number {
-  if (u.status === "ready" || u.status === "installing") return 100;
-  if (
-    (u.status === "downloading" || u.status === "paused") &&
-    u.totalBytes > 0
-  ) {
-    return Math.min(99, Math.max(0, Math.round((u.downloadedBytes / u.totalBytes) * 100)));
+  const pct = kitGetUpdatePercent(u);
+  if (pct === null) return 0;
+  if (u.status === "downloading" || u.status === "paused") {
+    return Math.min(99, pct);
   }
-  return 0;
+  return pct;
 }
 
 export function formatUpdateBytes(bytes?: number | null): string {
-  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes <= 0) {
-    return "";
-  }
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return formatBytes(bytes);
 }
 
 export function formatUpdateDate(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toISOString().slice(0, 10);
+  return formatShortDate(iso);
 }
 
 export function shouldRecheckOnVisible(
@@ -106,19 +96,18 @@ export function shouldRecheckOnVisible(
   nowMs: number
 ): boolean {
   if (state.status === "idle") {
-    return nowMs - lastCheckAtMs >= RESUME_IDLE_DELAY_MS;
+    return shouldRecheckUpdate(lastCheckAtMs, nowMs, RESUME_IDLE_DELAY_MS);
   }
   if (state.status === "up_to_date") {
-    return nowMs - lastCheckAtMs >= RESUME_RECHECK_INTERVAL_MS;
+    return shouldRecheckUpdate(lastCheckAtMs, nowMs, RESUME_RECHECK_INTERVAL_MS);
   }
   if (state.status === "error" && state.stage === "check") {
-    return nowMs - lastCheckAtMs >= RESUME_RECHECK_INTERVAL_MS;
+    return shouldRecheckUpdate(lastCheckAtMs, nowMs, RESUME_RECHECK_INTERVAL_MS);
   }
   return false;
 }
 
 export async function triggerUpdateCheck(silent = false): Promise<UpdateState> {
-  lastCheckStartedAtMs = Date.now();
   const next = await apiCheckForUpdate(silent);
   setUpdaterSnapshot(next);
   return next;
@@ -167,68 +156,31 @@ export function startUpdaterLifecycle(
     return () => {};
   }
 
-  let disposed = false;
   let announcedAvailableVersion: string | null = null;
   let announcedReadyVersion: string | null = null;
 
-  const applyAndNotify = (next: UpdateState) => {
-    if (disposed) return;
-    setUpdaterSnapshot(next);
-    if (next.status === "available" && announcedAvailableVersion !== next.version) {
-      announcedAvailableVersion = next.version;
-      callbacks.onAvailable?.(next.version);
-    }
-    if (next.status === "ready" && announcedReadyVersion !== next.version) {
-      announcedReadyVersion = next.version;
-      callbacks.onReady?.(next.version);
-    }
-  };
-
-  const unlisten = subscribeUpdateState(applyAndNotify);
-
-  void apiGetUpdateState()
-    .then((initial) => {
-      if (disposed) return;
+  return startUpdateLifecycle<UpdateState>({
+    getState: async () => {
+      const initial = await apiGetUpdateState();
       setUpdaterSnapshot(initial);
-    })
-    .catch(() => {
-      // Ignore transient startup state read failures.
-    });
-
-  const runSilentCheck = () => {
-    if (disposed) return;
-    void triggerUpdateCheck(true)
-      .then(applyAndNotify)
-      .catch(() => {
-        // Silent checks stay unobtrusive when offline.
-      });
-  };
-
-  const startupTimer = window.setTimeout(runSilentCheck, STARTUP_CHECK_DELAY_MS);
-  const intervalTimer = window.setInterval(runSilentCheck, PERIODIC_CHECK_MS);
-
-  const onVisibilityChange = () => {
-    if (disposed || document.visibilityState !== "visible") return;
-    void apiGetUpdateState()
-      .then((synced) => {
-        if (disposed) return;
-        applyAndNotify(synced);
-        if (shouldRecheckOnVisible(synced, lastCheckStartedAtMs, Date.now())) {
-          runSilentCheck();
-        }
-      })
-      .catch(() => {
-        // Ignore transient sync errors on foreground switch.
-      });
-  };
-
-  document.addEventListener?.("visibilitychange", onVisibilityChange);
-
-  return () => {
-    disposed = true;
-    unlisten();
-    window.clearTimeout(startupTimer);
-    window.clearInterval(intervalTimer);
-    document.removeEventListener?.("visibilitychange", onVisibilityChange);
-  };
+      return initial;
+    },
+    check: (silent) => triggerUpdateCheck(silent),
+    subscribe: (cb) => subscribeUpdateState(cb),
+    onState: (next) => {
+      setUpdaterSnapshot(next);
+      if (next.status === "available" && announcedAvailableVersion !== next.version) {
+        announcedAvailableVersion = next.version;
+        callbacks.onAvailable?.(next.version);
+      }
+      if (next.status === "ready" && announcedReadyVersion !== next.version) {
+        announcedReadyVersion = next.version;
+        callbacks.onReady?.(next.version);
+      }
+    },
+    startupDelayMs: STARTUP_CHECK_DELAY_MS,
+    periodicIntervalMs: PERIODIC_CHECK_MS,
+    resumeIdleDelayMs: RESUME_IDLE_DELAY_MS,
+    resumeIntervalMs: RESUME_RECHECK_INTERVAL_MS,
+  });
 }

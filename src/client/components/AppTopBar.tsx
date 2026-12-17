@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Languages, Moon, Sun } from "lucide-react";
+import { ArrowDownToLine } from "lucide-react";
 import type { UpdateState } from "@shared/types";
 import {
   AntigravityMark,
@@ -6,19 +6,9 @@ import {
   IconRefresh,
   IconSettings,
 } from "./Icons";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "./ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
-import { interpolate, useI18n, type LocalePreference } from "../lib/i18n";
+import { interpolate, useI18n } from "../lib/i18n";
 import { TargetMark } from "../lib/targets";
-import { useTheme, type ThemeMode } from "../lib/theme";
 import {
   getUpdatePercent,
   getUpdateProgressFraction,
@@ -60,7 +50,7 @@ export function AppTopBar({
   onOpenT3Apply,
   onOpenSettings,
 }: AppTopBarProps) {
-  const { preference, setPreference, t } = useI18n();
+  const { t } = useI18n();
   const showUpdateBtn = isDesktop && Boolean(onOpenUpdate) && isActionableUpdateState(updateState);
   let updateTooltip = "";
   if (updateState.status === "available") {
@@ -87,8 +77,6 @@ export function AppTopBar({
     updateState.status === "ready" ||
     updateState.status === "installing";
   const ringOffset = UPDATE_RING_CIRCUMFERENCE * (1 - ringFraction);
-  const { mode, resolved, setMode } = useTheme();
-  const ThemeIcon = resolved === "dark" ? Moon : Sun;
 
   return (
     <header
@@ -165,71 +153,7 @@ export function AppTopBar({
 
           <span className="ah-toolbar-sep" aria-hidden="true" />
 
-          {/* System-level Tools (Right of divider): Language, Theme, Unified Settings */}
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="ah-icon-btn solid lg"
-                    aria-label={t.langLabel}
-                  >
-                    <Languages strokeWidth={1.8} />
-                  </button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent>{t.langLabel}</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>{t.langLabel}</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuRadioGroup
-                value={preference}
-                onValueChange={(v) => setPreference(v as LocalePreference)}
-              >
-                <DropdownMenuRadioItem value="system">{t.langSystem}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="zh-CN">简体中文</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="en-US">English</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="ah-icon-btn solid lg"
-                    aria-label={t.themeMenuLabel}
-                  >
-                    <ThemeIcon strokeWidth={1.8} />
-                  </button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent>
-                {mode === "system"
-                  ? t.themeSystem
-                  : resolved === "dark"
-                    ? t.themeDark
-                    : t.themeLight}
-              </TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>{t.themeMenuLabel}</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuRadioGroup
-                value={mode}
-                onValueChange={(v) => setMode(v as ThemeMode)}
-              >
-                <DropdownMenuRadioItem value="system">{t.themeSystem}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="light">{t.themeLight}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="dark">{t.themeDark}</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
+          {/* System-level Tools (Right of divider): Actionable Update + Unified Settings */}
           {showUpdateBtn && (
             <Tooltip>
               <TooltipTrigger asChild>

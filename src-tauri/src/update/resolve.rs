@@ -9,6 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{current_version_str, BundleKind, PlatformKind, UpdateCandidate};
+use crate::kit::updater as kit_updater;
 
 pub const DEFAULT_RELEASE_BASE: &str = "https://github.com/Hxgh/antigravity-hub";
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/Hxgh/antigravity-hub";
@@ -162,7 +163,11 @@ pub fn validate_release_url(raw: &str) -> Result<String, String> {
 }
 
 pub fn is_allowed_update_url(raw: &str, allow_insecure_localhost: bool) -> bool {
-    let Ok(url) = Url::parse(raw.trim()) else {
+    let trimmed = raw.trim();
+    if kit_updater::is_allowed_github_url(trimmed) {
+        return true;
+    }
+    let Ok(url) = Url::parse(trimmed) else {
         return false;
     };
     let Some(host) = url.host_str() else {
@@ -175,7 +180,7 @@ pub fn is_allowed_update_url(raw: &str, allow_insecure_localhost: bool) -> bool 
     {
         return true;
     }
-    if url.scheme() != "https" {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
     is_allowed_github_host(&host_lower)
@@ -242,50 +247,11 @@ pub fn build_http_client(endpoints: &EndpointConfig) -> Result<reqwest::Client, 
 }
 
 pub fn clean_release_notes(raw: &str) -> String {
-    let mut cleaned_lines: Vec<String> = Vec::new();
-    let mut in_html_comment = false;
-    let mut prev_blank = true;
-
-    for raw_line in raw.replace("\r\n", "\n").lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.contains("<!--") {
-            if !trimmed.contains("-->") {
-                in_html_comment = true;
-            }
-            continue;
-        }
-        if in_html_comment {
-            if trimmed.contains("-->") {
-                in_html_comment = false;
-            }
-            continue;
-        }
-        if trimmed.starts_with("**Full Changelog**:")
-            || trimmed.starts_with("Full Changelog:")
-            || trimmed.starts_with("Co-Authored-By:")
-        {
-            continue;
-        }
-        if trimmed.is_empty() {
-            if !prev_blank {
-                cleaned_lines.push(String::new());
-                prev_blank = true;
-            }
-            continue;
-        }
-        cleaned_lines.push(raw_line.trim_end().to_string());
-        prev_blank = false;
-    }
-
-    while cleaned_lines.last().is_some_and(|l| l.is_empty()) {
-        cleaned_lines.pop();
-    }
-    cleaned_lines.join("\n")
+    kit_updater::clean_release_notes(raw)
 }
 
 pub fn is_valid_sha256(raw: &str) -> bool {
-    let s = raw.trim();
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    kit_updater::is_valid_sha256_hex(raw)
 }
 
 pub fn parse_sha256_sums(raw: &str) -> HashMap<String, String> {
@@ -357,6 +323,8 @@ struct GhAsset {
     browser_download_url: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn select_platform_entries(mac_signed: bool) -> Vec<(&'static str, BundleKind)> {
@@ -424,24 +392,22 @@ fn merge_notes_from_releases(
         if ver <= *current || ver > *target {
             continue;
         }
-        let body = clean_release_notes(rel.body.as_deref().unwrap_or(""));
-        if !body.is_empty() {
-            entries.push((ver, rel.tag_name.clone(), body));
-        }
+        entries.push((
+            ver,
+            rel.tag_name.clone(),
+            rel.body.as_deref().unwrap_or("").to_string(),
+        ));
     }
     if entries.is_empty() {
         return None;
     }
     entries.sort_by(|a, b| b.0.cmp(&a.0));
-    if entries.len() == 1 {
-        return Some(entries.remove(0).2);
-    }
-    let merged = entries
+    let pairs: Vec<(String, String)> = entries
         .into_iter()
-        .map(|(_, tag, body)| format!("## {tag}\n{body}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    Some(merged)
+        .map(|(_, tag, body)| (tag, body))
+        .collect();
+    let merged = kit_updater::merge_release_notes(&pairs);
+    (!merged.is_empty()).then_some(merged)
 }
 
 pub async fn resolve_candidate(
@@ -555,7 +521,7 @@ async fn try_resolve_latest_json(
                 && is_valid_sha256(&entry.sha256)
             {
                 if let Some(name) = infer_asset_name(&entry.url, expected_ext) {
-                    if mac_signed && name.contains("-unsigned") {
+                    if mac_signed && kit_updater::is_unsigned_asset_name(&name) {
                         continue;
                     }
                     chosen = Some((bundle_kind, entry, name));
@@ -623,37 +589,49 @@ fn match_asset_preference(
         if !lower.contains(&ver_str.to_ascii_lowercase()) {
             return None;
         }
-        if lower.ends_with("_x64-setup.exe") || lower.ends_with("_x86_64-setup.exe") {
+        let asset_kind = kit_updater::classify_asset_name(name)?;
+        kit_updater::arch_match_score(name, "x86_64")?;
+        if asset_kind == kit_updater::AssetKind::WindowsNsis
+            && (lower.ends_with("_x64-setup.exe") || lower.ends_with("_x86_64-setup.exe"))
+        {
             return Some((0, BundleKind::WindowsNsis));
         }
-        if lower.ends_with("_x64_en-us.msi")
-            || lower.ends_with("_x64_en_us.msi")
-            || lower.ends_with("_x86_64_en-us.msi")
-            || lower.ends_with("_x86_64_en_us.msi")
+        if asset_kind == kit_updater::AssetKind::WindowsMsi
+            && (lower.ends_with("_x64_en-us.msi")
+                || lower.ends_with("_x64_en_us.msi")
+                || lower.ends_with("_x86_64_en-us.msi")
+                || lower.ends_with("_x86_64_en_us.msi"))
         {
             return Some((1, BundleKind::WindowsMsi));
         }
         return None;
     }
+    if matches!(kind, PlatformKind::Unsupported) {
+        return None;
+    }
+    let asset_kind = kit_updater::classify_asset_name(name)?;
+    kit_updater::arch_match_score(name, "aarch64")?;
     let signed_tar = format!("{ASSET_PREFIX}{ver_str}_macos-arm64.app.tar.gz");
     let unsigned_tar = format!("{ASSET_PREFIX}{ver_str}_macos-arm64-unsigned.app.tar.gz");
     let signed_dmg = format!("{ASSET_PREFIX}{ver_str}_macos-arm64.dmg");
     let unsigned_dmg = format!("{ASSET_PREFIX}{ver_str}_macos-arm64-unsigned.dmg");
+    let is_unsigned = kit_updater::is_unsigned_asset_name(name);
 
     if mac_signed {
+        if is_unsigned {
+            return None;
+        }
         if name == signed_tar {
             return Some((0, BundleKind::MacAppTarGz));
         }
         if name == signed_dmg {
             return Some((1, BundleKind::MacDmg));
         }
-        if name.ends_with(".app.tar.gz") && !name.contains("-unsigned") {
-            return Some((2, BundleKind::MacAppTarGz));
-        }
-        if name.ends_with(".dmg") && !name.contains("-unsigned") {
-            return Some((3, BundleKind::MacDmg));
-        }
-        return None;
+        return match asset_kind {
+            kit_updater::AssetKind::MacAppTarGz => Some((2, BundleKind::MacAppTarGz)),
+            kit_updater::AssetKind::MacDmg => Some((3, BundleKind::MacDmg)),
+            _ => None,
+        };
     }
 
     if name == unsigned_tar {
@@ -668,13 +646,11 @@ fn match_asset_preference(
     if name == signed_dmg {
         return Some((3, BundleKind::MacDmg));
     }
-    if name.ends_with(".app.tar.gz") {
-        return Some((4, BundleKind::MacAppTarGz));
+    match asset_kind {
+        kit_updater::AssetKind::MacAppTarGz => Some((4, BundleKind::MacAppTarGz)),
+        kit_updater::AssetKind::MacDmg => Some((5, BundleKind::MacDmg)),
+        _ => None,
     }
-    if name.ends_with(".dmg") {
-        return Some((5, BundleKind::MacDmg));
-    }
-    None
 }
 
 async fn try_resolve_github_api(
@@ -715,25 +691,28 @@ async fn try_resolve_github_api(
         return Ok(None);
     }
 
-    let sums_asset = latest_rel
+    let sums = if let Some(sums_asset) = latest_rel
         .assets
         .iter()
         .find(|a| a.name == "SHA256SUMS.txt")
-        .ok_or_else(|| "Release 缺少 SHA256SUMS.txt".to_string())?;
-    if !is_allowed_update_url(&sums_asset.browser_download_url, allow_insecure_localhost) {
-        return Err("SHA256SUMS.txt 下载地址不受信任".to_string());
-    }
-    let sums_text = client
-        .get(&sums_asset.browser_download_url)
-        .send()
-        .await
-        .map_err(|e| format!("获取 SHA256SUMS.txt 失败: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("读取 SHA256SUMS.txt 状态异常: {e}"))?
-        .text()
-        .await
-        .map_err(|e| format!("读取 SHA256SUMS.txt 内容失败: {e}"))?;
-    let sums = parse_sha256_sums(&sums_text);
+    {
+        if !is_allowed_update_url(&sums_asset.browser_download_url, allow_insecure_localhost) {
+            return Err("SHA256SUMS.txt 下载地址不受信任".to_string());
+        }
+        let sums_text = client
+            .get(&sums_asset.browser_download_url)
+            .send()
+            .await
+            .map_err(|e| format!("获取 SHA256SUMS.txt 失败: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("读取 SHA256SUMS.txt 状态异常: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("读取 SHA256SUMS.txt 内容失败: {e}"))?;
+        Some(parse_sha256_sums(&sums_text))
+    } else {
+        None
+    };
 
     let ver_str = target_ver.to_string();
     let mut ranked: BTreeMap<u8, (BundleKind, &GhAsset, String)> = BTreeMap::new();
@@ -745,12 +724,20 @@ async fn try_resolve_github_api(
         if !is_allowed_update_url(&asset.browser_download_url, allow_insecure_localhost) {
             continue;
         }
-        if let Some(sha) = sums.get(&asset.name) {
-            ranked.entry(rank).or_insert((kind, asset, sha.clone()));
+        let sha = asset
+            .digest
+            .as_deref()
+            .and_then(kit_updater::parse_sha256_digest)
+            .or_else(|| sums.as_ref().and_then(|map| map.get(&asset.name).cloned()));
+        if let Some(sha) = sha {
+            ranked.entry(rank).or_insert((kind, asset, sha));
         }
     }
 
     let Some((_, (kind, asset, sha256))) = ranked.into_iter().next() else {
+        if sums.is_none() {
+            return Err("Release 缺少 SHA256SUMS.txt".to_string());
+        }
         return Err("Release 缺少匹配的带校验当前平台安装包".to_string());
     };
 
@@ -806,6 +793,12 @@ async fn try_resolve_github_html(
     if target_ver <= *current {
         return Ok(None);
     }
+    let notes = resp
+        .text()
+        .await
+        .ok()
+        .map(|html| kit_updater::extract_notes_from_release_html(&html))
+        .unwrap_or_default();
 
     let sums_url = format!("{release_base}/releases/download/{tag}/SHA256SUMS.txt");
     let sums_resp = client
@@ -856,7 +849,7 @@ async fn try_resolve_github_html(
     Ok(Some(UpdateCandidate {
         version: ver_str,
         tag,
-        notes: String::new(),
+        notes,
         published_at: None,
         release_url,
         asset_name,

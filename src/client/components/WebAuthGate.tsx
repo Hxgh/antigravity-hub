@@ -48,7 +48,7 @@ export function WebAuthGate({ initialError = null, onUnlocked }: WebAuthGateProp
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-sm p-5 shadow-sm sm:p-6">
+      <Card className="w-full max-w-sm p-5 sm:p-6">
         <div className="mb-5 flex items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted text-foreground">
             <KeyRound className="h-4 w-4" />

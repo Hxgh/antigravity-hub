@@ -25,6 +25,11 @@ unsafe fn strip_titlebar_overlays(ns_window: &objc2_app_kit::NSWindow) {
 
 #[cfg(target_os = "macos")]
 pub fn configure_window(window: &tauri::WebviewWindow) {
+    configure_window_with_compact(window, false);
+}
+
+#[cfg(target_os = "macos")]
+pub fn configure_window_with_compact(window: &tauri::WebviewWindow, compact: bool) {
     use objc2::MainThreadOnly;
     use objc2_app_kit::{
         NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowTitleVisibility,
@@ -59,10 +64,19 @@ pub fn configure_window(window: &tauri::WebviewWindow) {
             toolbar.setShowsBaselineSeparator(false);
             ns_window.setToolbar(Some(&toolbar));
         }
-        ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        ns_window.setToolbarStyle(if compact {
+            NSWindowToolbarStyle::UnifiedCompact
+        } else {
+            NSWindowToolbarStyle::Unified
+        });
 
         strip_titlebar_overlays(ns_window);
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_compact_header(window: &tauri::WebviewWindow, compact: bool) {
+    configure_window_with_compact(window, compact);
 }
 
 #[cfg(target_os = "macos")]

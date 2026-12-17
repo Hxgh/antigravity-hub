@@ -376,11 +376,7 @@ pub fn cleanup_stale_cache_in_dir(dir: &Path, current: &semver::Version) {
             }
             continue;
         }
-        if name.ends_with(".app.tar.gz")
-            || name.ends_with(".dmg")
-            || name.ends_with(".exe")
-            || name.ends_with(".msi")
-        {
+        if crate::kit::updater::classify_asset_name(name).is_some() {
             if let Some(ver) = extract_asset_version(name) {
                 if ver <= *current {
                     let _ = std::fs::remove_file(&path);

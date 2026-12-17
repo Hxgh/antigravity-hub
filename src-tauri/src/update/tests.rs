@@ -694,3 +694,125 @@ async fn corrupt_sha256_errors_and_cleans_up() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn resolves_api_digest_and_html_release_notes_via_kit_updater() {
+    let payload = b"digest-archive".to_vec();
+    let sha = sha256_hex(&payload);
+    let sha_api = sha.clone();
+
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let bh = base_holder.clone();
+    let (base, server1) = spawn_mock_server(Arc::new(move |path, _| {
+        let b = bh.lock().unwrap().clone();
+        match path {
+            "/api/releases?per_page=15" => MockResp::json(
+                200,
+                serde_json::json!([
+                    {
+                        "tag_name": "v0.2.0",
+                        "draft": false,
+                        "prerelease": false,
+                        "body": "## What's Changed\n- Digest support\n\n## Checksums\n- ignored",
+                        "html_url": format!("{b}/releases/tag/v0.2.0"),
+                        "assets": [
+                            {
+                                "name": "antigravity-hub_0.2.0_macos-arm64.app.tar.gz",
+                                "browser_download_url": format!("{b}/pkg.tar.gz"),
+                                "digest": format!("sha256:{sha_api}"),
+                                "size": 14
+                            }
+                        ]
+                    }
+                ]),
+            ),
+            _ => MockResp::text(404, "not found"),
+        }
+    }))
+    .await;
+    *base_holder.lock().unwrap() = base.clone();
+
+    let mgr = ManagerState::default();
+    let (sink, _) = sink_collector();
+    let endpoints = EndpointConfig {
+        release_base: base.clone(),
+        api_base: format!("{base}/api"),
+        allow_insecure_localhost: true,
+    };
+    let st = check_with_options(
+        &mgr,
+        &endpoints,
+        None,
+        false,
+        "0.1.0",
+        PlatformKind::DarwinAarch64,
+        true,
+        sink,
+    )
+    .await;
+    match st {
+        UpdateState::Available { version, notes, .. } => {
+            assert_eq!(version, "0.2.0");
+            assert_eq!(notes, "- Digest support");
+        }
+        other => panic!("expected Available via API digest, got {other:?}"),
+    }
+    server1.abort();
+
+    let base_holder2: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let bh2 = base_holder2.clone();
+    let (base2, server2) = spawn_mock_server(Arc::new(move |path, _| {
+        let b = bh2.lock().unwrap().clone();
+        match path {
+            "/releases/latest" => MockResp {
+                status: 302,
+                headers: vec![("Location".into(), format!("{b}/releases/tag/v0.3.0"))],
+                body: Vec::new(),
+                slow_delay_per_chunk: None,
+                chunk_size: 4096,
+            },
+            "/releases/tag/v0.3.0" => MockResp::text(
+                200,
+                "<div class=\"markdown-body\"><h2>What's Changed</h2><ul><li>HTML Note <code>ok</code></li></ul></div>",
+            ),
+            "/releases/expanded_assets/v0.3.0" => MockResp::text(
+                200,
+                "<a href=\"/Hxgh/antigravity-hub/releases/download/v0.3.0/antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\">dl</a>",
+            ),
+            "/releases/download/v0.3.0/SHA256SUMS.txt" => MockResp::text(
+                200,
+                format!("{sha}  antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\n"),
+            ),
+            _ => MockResp::text(404, "not found"),
+        }
+    }))
+    .await;
+    *base_holder2.lock().unwrap() = base2.clone();
+
+    let mgr2 = ManagerState::default();
+    let (sink2, _) = sink_collector();
+    let endpoints2 = EndpointConfig {
+        release_base: base2.clone(),
+        api_base: format!("{base2}/api"),
+        allow_insecure_localhost: true,
+    };
+    let st2 = check_with_options(
+        &mgr2,
+        &endpoints2,
+        None,
+        false,
+        "0.1.0",
+        PlatformKind::DarwinAarch64,
+        false,
+        sink2,
+    )
+    .await;
+    match st2 {
+        UpdateState::Available { version, notes, .. } => {
+            assert_eq!(version, "0.3.0");
+            assert_eq!(notes, "- HTML Note `ok`");
+        }
+        other => panic!("expected Available via HTML fallback with notes, got {other:?}"),
+    }
+    server2.abort();
+}

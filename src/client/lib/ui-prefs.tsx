@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { setHeaderStyleNative } from "../api";
+import { applyHeaderStyle, resolveHeaderStyle, type HeaderStyle } from "../kit/settings";
 import {
   DEFAULT_SORT_BY,
   DEFAULT_SORT_DIRECTION,
@@ -9,10 +11,12 @@ import {
 } from "./account-sort";
 
 export type AccountViewMode = "table" | "grid";
+export type { HeaderStyle };
 
 const VIEW_STORAGE_KEY = "ah-view-mode";
 const SORT_BY_STORAGE_KEY = "ah-sort-by";
 const SORT_DIR_STORAGE_KEY = "ah-sort-dir";
+const HEADER_STYLE_STORAGE_KEY = "ah-header-style";
 
 export function getInitialViewMode(): AccountViewMode {
   if (typeof window === "undefined") return "grid";
@@ -23,6 +27,22 @@ export function getInitialViewMode(): AccountViewMode {
     // ignore storage restriction
   }
   return "grid";
+}
+
+export function getInitialHeaderStyle(): HeaderStyle {
+  if (typeof window === "undefined") return "standard";
+  try {
+    return resolveHeaderStyle(window.localStorage.getItem(HEADER_STYLE_STORAGE_KEY));
+  } catch {
+    return "standard";
+  }
+}
+
+export function applyHeaderStyleToDocument(mode: string | null | undefined): HeaderStyle {
+  if (typeof document !== "undefined") {
+    return applyHeaderStyle(mode);
+  }
+  return resolveHeaderStyle(mode);
 }
 
 export function getInitialSortPrefs(): { sortBy: AccountSortKey; sortDir: SortDirection } {
@@ -45,18 +65,23 @@ export function getInitialSortPrefs(): { sortBy: AccountSortKey; sortDir: SortDi
   }
 }
 
-interface UiPrefsContextValue {
+export interface UiPrefsContextValue {
   viewMode: AccountViewMode;
   setViewMode: (mode: AccountViewMode) => void;
   sortBy: AccountSortKey;
   sortDir: SortDirection;
   setSort: (key: AccountSortKey, dir?: SortDirection) => void;
+  headerStyle: HeaderStyle;
+  setHeaderStyle: (style: HeaderStyle) => void;
 }
 
 const UiPrefsContext = createContext<UiPrefsContextValue | null>(null);
 
 export function UiPrefsProvider({ children }: { children: ReactNode }) {
   const [viewMode, setViewModeState] = useState<AccountViewMode>(getInitialViewMode);
+  const [headerStyle, setHeaderStyleState] = useState<HeaderStyle>(() =>
+    applyHeaderStyleToDocument(getInitialHeaderStyle())
+  );
   const [sortPrefs, setSortPrefsState] = useState<{
     sortBy: AccountSortKey;
     sortDir: SortDirection;
@@ -82,6 +107,22 @@ export function UiPrefsProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const setHeaderStyle = (next: HeaderStyle) => {
+    const resolved = applyHeaderStyleToDocument(next);
+    setHeaderStyleState(resolved);
+    try {
+      window.localStorage.setItem(HEADER_STYLE_STORAGE_KEY, resolved);
+    } catch {
+      // ignore storage restriction
+    }
+    void setHeaderStyleNative(resolved).catch(() => {});
+  };
+
+  useEffect(() => {
+    const resolved = applyHeaderStyleToDocument(headerStyle);
+    void setHeaderStyleNative(resolved).catch(() => {});
+  }, [headerStyle]);
+
   return (
     <UiPrefsContext.Provider
       value={{
@@ -90,11 +131,17 @@ export function UiPrefsProvider({ children }: { children: ReactNode }) {
         sortBy: sortPrefs.sortBy,
         sortDir: sortPrefs.sortDir,
         setSort,
+        headerStyle,
+        setHeaderStyle,
       }}
     >
       {children}
     </UiPrefsContext.Provider>
   );
+}
+
+export function useOptionalUiPrefs(): UiPrefsContextValue | null {
+  return useContext(UiPrefsContext);
 }
 
 export function useUiPrefs(): UiPrefsContextValue {

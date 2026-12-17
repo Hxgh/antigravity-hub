@@ -4,6 +4,11 @@ pub mod autostart;
 pub mod commands;
 pub mod fs_safe;
 pub mod http_bridge;
+pub mod kit {
+    pub mod shortcuts;
+    pub mod updater;
+    pub mod window;
+}
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod models;
@@ -284,6 +289,8 @@ pub fn run() {
             commands::set_autostart_enabled,
             commands::get_window_size_info,
             commands::reset_window_size,
+            commands::set_tray_language,
+            commands::set_header_style,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { setTrayLanguage } from "../api";
 import { enUS } from "./locales/en-US";
 import { zhCN, type Messages } from "./locales/zh-CN";
 
@@ -67,6 +68,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const resolved = resolveLocale(next);
     setLocale(resolved);
     document.documentElement.lang = resolved;
+    void setTrayLanguage(resolved).catch(() => {});
   };
 
   const cyclePreference = () => {
@@ -79,11 +81,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const resolved = resolveLocale(preference);
     setLocale(resolved);
     document.documentElement.lang = resolved;
+    void setTrayLanguage(resolved).catch(() => {});
     if (preference !== "system") return;
     const onLangChange = () => {
       const next = detectSystemLocale();
       setLocale(next);
       document.documentElement.lang = next;
+      void setTrayLanguage(next).catch(() => {});
     };
     window.addEventListener("languagechange", onLangChange);
     return () => window.removeEventListener("languagechange", onLangChange);

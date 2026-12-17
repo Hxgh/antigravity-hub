@@ -49,7 +49,7 @@ export function ProgressToastBanner({ item }: { item: ToastProgressItem }) {
   return (
     <div
       aria-hidden="true"
-      className="ah-toast-in flex w-full items-center gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
+      className="ah-toast-in flex w-full items-center gap-2 rounded-lg border border-line-strong bg-popover px-3 py-2 text-xs text-popover-foreground"
     >
       <Loader2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground motion-safe:animate-spin" />
       <div className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap">
@@ -122,10 +122,10 @@ export function ToastViewport({
           <div
             key={item.id}
             className={cn(
-              "ah-toast-in pointer-events-auto flex w-full items-start gap-2 rounded-lg border bg-popover px-3 py-2 text-xs shadow-lg",
+              "ah-toast-in pointer-events-auto flex w-full items-start gap-2 rounded-lg border bg-popover px-3 py-2 text-xs",
               isError
                 ? "border-status-danger/40 text-popover-foreground"
-                : "border-border text-popover-foreground"
+                : "border-line-strong text-popover-foreground"
             )}
           >
             {isError ? (

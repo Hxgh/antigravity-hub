@@ -1,33 +1,30 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { isTauriRuntime } from "../api";
+import { applyTheme, resolveTheme, type ThemeMode } from "../kit/settings";
 
-export type ThemeMode = "light" | "dark" | "system";
+export type { ThemeMode };
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "t3-am-theme";
 
-function getSystemTheme(): ResolvedTheme {
-  if (typeof window === "undefined") return "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 export function getInitialThemeMode(): ThemeMode {
   if (typeof window === "undefined") return "system";
-  const saved = window.localStorage.getItem(STORAGE_KEY);
-  if (saved === "light" || saved === "dark" || saved === "system") {
-    return saved;
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (saved === "light" || saved === "dark" || saved === "system") {
+      return saved;
+    }
+  } catch {
+    // ignore storage restriction
   }
   return "system";
 }
 
 export function applyThemeToDocument(mode: ThemeMode): ResolvedTheme {
-  const resolved = mode === "system" ? getSystemTheme() : mode;
   if (typeof document !== "undefined") {
-    const root = document.documentElement;
-    root.classList.toggle("dark", resolved === "dark");
-    root.style.colorScheme = resolved;
+    applyTheme(mode);
   }
-  return resolved;
+  return resolveTheme(mode);
 }
 
 function syncNativeWindowTheme(mode: ThemeMode) {
@@ -39,7 +36,7 @@ function syncNativeWindowTheme(mode: ThemeMode) {
   });
 }
 
-interface ThemeContextValue {
+export interface ThemeContextValue {
   mode: ThemeMode;
   resolved: ResolvedTheme;
   setMode: (mode: ThemeMode) => void;
@@ -54,7 +51,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setMode = (next: ThemeMode) => {
     setModeState(next);
-    window.localStorage.setItem(STORAGE_KEY, next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // ignore storage restriction
+    }
     setResolved(applyThemeToDocument(next));
     syncNativeWindowTheme(next);
   };
@@ -70,7 +71,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     syncNativeWindowTheme(mode);
     if (mode !== "system") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => setResolved(applyThemeToDocument("system"));
+    const onChange = () => {
+      setResolved(applyThemeToDocument("system"));
+      syncNativeWindowTheme("system");
+    };
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, [mode]);
@@ -80,6 +84,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       {children}
     </ThemeContext.Provider>
   );
+}
+
+export function useOptionalTheme(): ThemeContextValue | null {
+  return useContext(ThemeContext);
 }
 
 export function useTheme(): ThemeContextValue {

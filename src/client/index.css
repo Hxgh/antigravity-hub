@@ -1,52 +1,53 @@
 @import "tailwindcss";
+@import "./kit/theme.css";
 
 @custom-variant dark (&:is(.dark *));
 
 /*
  * Antigravity Hub Design System:
- * Warm-neutral alabaster (light) & pine-soot ink (dark), restrained 1px hairlines,
- * uniform 32px/28px square solid/ghost icon buttons, 52px native-aligned topbar.
+ * Neutral achromatic palette via tauri-kit (light #fafafa / dark #090909),
+ * flat 1px hairline separation (zero drop shadows), 52px / compact 40px topbar.
  */
 :root {
-  color-scheme: light;
-  --bg: #f7f7f5;
-  --background: #f7f7f5;
-  --foreground: #181817;
-  --card: #ffffff;
-  --card-foreground: #181817;
-  --popover: #ffffff;
-  --popover-foreground: #181817;
-  --surface-subtle: #f3f3f0;
-  --soft: #efefec;
-  --track: #f3f3f0;
-  --elevated: #ffffff;
-  --line-strong: #d2d2cb;
-  --primary: #181817;
-  --primary-foreground: #f7f7f5;
-  --secondary: #efefec;
-  --secondary-foreground: #181817;
-  --muted: #efefec;
-  --muted-foreground: #6c6c67;
-  --faint: #73736d;
-  --accent: #efefec;
-  --accent-foreground: #181817;
-  --brand: #141413;
-  --brand-foreground: #ffffff;
-  --destructive: #c43b3b;
-  --destructive-foreground: #ffffff;
-  --status-success: #059669;
-  --status-warning: #d97706;
-  --status-danger: #c43b3b;
-  --border: #e4e4df;
-  --input: #e4e4df;
-  --ring: #141413;
+  --bg: var(--kit-bg);
+  --background: var(--kit-bg);
+  --foreground: var(--kit-text);
+  --card: var(--kit-card);
+  --card-foreground: var(--kit-text);
+  --popover: var(--kit-elevated);
+  --popover-foreground: var(--kit-text);
+  --surface-subtle: var(--kit-subtle);
+  --soft: var(--kit-soft);
+  --track: var(--kit-track);
+  --elevated: var(--kit-elevated);
+  --line-strong: var(--kit-edge);
+  --primary: var(--kit-text);
+  --primary-foreground: var(--kit-bg);
+  --secondary: var(--kit-soft);
+  --secondary-foreground: var(--kit-text);
+  --muted: var(--kit-soft);
+  --muted-foreground: var(--kit-muted);
+  --faint: var(--kit-faint);
+  --accent: var(--kit-soft);
+  --accent-foreground: var(--kit-text);
+  --brand: var(--kit-text);
+  --brand-foreground: var(--kit-bg);
+  --destructive: var(--kit-bad);
+  --destructive-foreground: light-dark(#ffffff, var(--kit-ink));
+  --status-success: var(--kit-good);
+  --status-warning: var(--kit-warn);
+  --status-danger: var(--kit-bad);
+  --border: var(--kit-border);
+  --input: var(--kit-edge);
+  --ring: var(--kit-text);
   --radius: 0.625rem;
+  --kit-control-w: 176px;
 
   --gutter: clamp(16px, 3.2vw, 28px);
-  --topbar-height: 52px;
+  --topbar-height: var(--kit-bar-height);
   --btn-sm: 26px;
   --btn-md: 28px;
-  --btn-lg: 32px;
+  --btn-lg: var(--kit-tb-size);
   --ico-sm: 14.5px;
   --ico-md: 15px;
   --ico-lg: 16px;
@@ -55,47 +56,10 @@
   /* Shared across both .ah-controls-bar and portaled modal segmented controls */
   --tb-h: var(--ctl-sm);
   --tb-r: var(--ctl-r);
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-fast: 140ms;
+  --ease: var(--kit-ease);
+  --dur-fast: var(--kit-dur);
   --dur-enter: 160ms;
-  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.06);
-  --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
-}
-
-.dark {
-  color-scheme: dark;
-  --bg: #0c0d0c;
-  --background: #0c0d0c;
-  --foreground: #f2efe9;
-  --card: #141514;
-  --card-foreground: #f2efe9;
-  --popover: #191b19;
-  --popover-foreground: #f2efe9;
-  --surface-subtle: #111211;
-  --soft: #1c1e1c;
-  --track: #0e0f0e;
-  --elevated: #242623;
-  --line-strong: #373934;
-  --primary: #f2efe9;
-  --primary-foreground: #141514;
-  --secondary: #1c1e1c;
-  --secondary-foreground: #f2efe9;
-  --muted: #1c1e1c;
-  --muted-foreground: #969289;
-  --faint: #8a877e;
-  --accent: #242623;
-  --accent-foreground: #f2efe9;
-  --brand: #f4f3ef;
-  --brand-foreground: #111110;
-  --destructive: #e06c6c;
-  --destructive-foreground: #141514;
-  --status-success: #10b981;
-  --status-warning: #e0a952;
-  --status-danger: #e06c6c;
-  --border: #252724;
-  --input: #252724;
-  --ring: #f4f3ef;
-  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.4);
+  --mono: var(--kit-mono);
 }
 
 @theme inline {
@@ -222,14 +186,14 @@
   gap: 12px;
 }
 
-/* macOS Cocoa .unified 52px toolbar alignment */
+/* macOS Cocoa .unified 52px / compact 40px toolbar alignment */
 html.os-macos {
   /* Use the inset of the centered toolbar buttons along the page edges. */
-  --gutter: calc((var(--topbar-height) - var(--btn-lg)) / 2);
+  --gutter: max(10px, calc((var(--topbar-height) - var(--btn-lg)) / 2));
 }
 
 html.os-macos .ah-topbar-inner {
-  padding-inline-start: 106px;
+  padding-inline: var(--kit-mac-inset) var(--gutter);
 }
 
 html.os-macos.is-fullscreen .ah-topbar-inner {
@@ -239,13 +203,64 @@ html.os-macos.is-fullscreen .ah-topbar-inner {
 html.os-macos:not(.is-fullscreen) .ah-topbar::before {
   content: "";
   position: absolute;
-  left: 94px;
+  left: var(--kit-mac-sep);
   top: 50%;
   transform: translateY(-50%);
   width: 1px;
   height: 16px;
   background: var(--line-strong);
   pointer-events: none;
+}
+
+:root[data-header="compact"] .ah-topbar-inner {
+  gap: 8px;
+}
+
+html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
+  height: 14px;
+}
+
+:root[data-header="compact"] .ah-toolbar {
+  gap: 5px;
+}
+
+:root[data-header="compact"] .ah-brand-mark,
+:root[data-header="compact"] .ah-brand-mark svg {
+  width: 18px;
+  height: 18px;
+}
+
+:root[data-header="compact"] .ah-brand-name {
+  font-size: 13.5px;
+}
+
+:root[data-header="compact"] .ah-icon-btn.lg {
+  border-radius: 6px;
+}
+
+:root[data-header="compact"] .ah-icon-btn.lg svg:not(.ah-update-ring) {
+  width: 15px;
+  height: 15px;
+}
+
+:root[data-header="compact"] .ah-icon-btn.lg:not(.is-active) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+:root[data-header="compact"] .ah-icon-btn.lg:not(.is-active):hover:not(:disabled) {
+  background: var(--soft);
+  border-color: transparent;
+  color: var(--foreground);
+}
+
+:root[data-header="compact"] .ah-update-dot {
+  top: 3px;
+  right: 3px;
+  width: 5.5px;
+  height: 5.5px;
+  border-color: var(--bg);
 }
 
 .ah-identity {
@@ -488,7 +503,6 @@ html.os-macos .ah-controls-bar {
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
 
@@ -534,7 +548,6 @@ html.os-macos .ah-controls-bar {
   background: var(--elevated);
   color: var(--foreground);
   font-weight: 600;
-  box-shadow: var(--shadow-xs);
 }
 
 .ah-count {
@@ -566,10 +579,9 @@ html.os-macos .ah-controls-bar {
   gap: 2px;
   height: var(--tb-h);
   padding: 2px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   border-radius: var(--tb-r);
   background: var(--card);
-  box-shadow: var(--shadow-xs);
   flex: none;
 }
 
@@ -693,7 +705,7 @@ html.os-macos .ah-controls-bar {
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+    outline-color var(--dur-fast) var(--ease);
 }
 
 .ah-search-inline.has-query {
@@ -704,7 +716,7 @@ html.os-macos .ah-controls-bar {
 .ah-search-inline:focus-within {
   background: var(--card);
   border-color: var(--ring);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 18%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--ring) 18%, transparent);
 }
 
 .ah-search-inline > svg {
@@ -804,8 +816,7 @@ html.os-macos .ah-controls-bar {
   cursor: pointer;
   transition:
     background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+    color var(--dur-fast) var(--ease);
 }
 
 .ah-view-seg button svg {
@@ -821,7 +832,6 @@ html.os-macos .ah-controls-bar {
 .ah-view-seg button[aria-pressed="true"] {
   background: var(--elevated);
   color: var(--foreground);
-  box-shadow: var(--shadow-xs);
 }
 
 .ah-sort-btn {
@@ -967,17 +977,15 @@ html.os-macos .ah-controls-bar {
 @media (max-width: 600px) {
   :root {
     --gutter: 14px;
-    --btn-lg: 28px;
     --ico-lg: 14.5px;
+  }
+  :root:not([data-header="compact"]) {
+    --kit-mac-inset: 98px;
+    --kit-mac-sep: 88px;
+    --kit-tb-size: 28px;
   }
   .ah-toolbar {
     gap: 5px;
-  }
-  html.os-macos .ah-topbar-inner {
-    padding-inline-start: 100px;
-  }
-  html.os-macos:not(.is-fullscreen) .ah-topbar::before {
-    left: 90px;
   }
 }
 

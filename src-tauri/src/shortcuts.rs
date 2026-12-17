@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use tokio::sync::Mutex as TokioMutex;
 
+use crate::kit::shortcuts as kit_shortcuts;
 use crate::models::{
     AppSettings, ShortcutCheckResult, ToggleShortcutStatus, DEFAULT_TOGGLE_SHORTCUT,
     FALLBACK_TOGGLE_SHORTCUTS,
@@ -232,10 +233,19 @@ pub fn format_shortcut_canonical(shortcut: &Shortcut) -> Result<String, String> 
 
 pub fn parse_and_validate_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("快捷键不能为空".to_string());
-    }
-    let shortcut = Shortcut::from_str(trimmed).map_err(|_| {
+    let kit_norm = match kit_shortcuts::normalize(trimmed, cfg!(target_os = "macos")) {
+        Ok(norm) => norm,
+        Err("empty") => return Err("快捷键不能为空".to_string()),
+        Err("escape_reserved") => {
+            return Err("Escape 键保留给弹窗取消操作，不能作为全局唤起快捷键".to_string());
+        }
+        Err(_) => {
+            return Err(format!(
+                "无法识别快捷键格式「{trimmed}」，请使用如 CommandOrControl+Option+A"
+            ));
+        }
+    };
+    let shortcut = Shortcut::from_str(&kit_norm).map_err(|_| {
         format!("无法识别快捷键格式「{trimmed}」，请使用如 CommandOrControl+Option+A")
     })?;
 
@@ -262,99 +272,131 @@ pub fn normalize_shortcut_string(raw: &str) -> Result<String, String> {
     parse_and_validate_shortcut(raw).map(|(_, canonical)| canonical)
 }
 
-pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'static str, String)> {
+fn shortcut_to_kit_canonical(shortcut: &Shortcut) -> Option<String> {
     let mods = shortcut.mods
         & (Modifiers::CONTROL
             | Modifiers::ALT
             | Modifiers::SHIFT
             | Modifiers::SUPER
             | Modifiers::META);
+    let mut parts: Vec<&'static str> = Vec::with_capacity(5);
+    if mods.contains(Modifiers::CONTROL) {
+        parts.push("Ctrl");
+    }
+    if mods.contains(Modifiers::ALT) {
+        parts.push("Alt");
+    }
+    if mods.contains(Modifiers::SHIFT) {
+        parts.push("Shift");
+    }
+    if mods.intersects(Modifiers::SUPER | Modifiers::META) {
+        parts.push("Super");
+    }
+    parts.push(format_code_canonical(shortcut.key).ok()?);
+    Some(parts.join("+"))
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        let cmd_only = mods == Modifiers::SUPER;
-        let cmd_shift = mods == (Modifiers::SUPER | Modifiers::SHIFT);
-        let cmd_opt = mods == (Modifiers::SUPER | Modifiers::ALT);
+fn map_static_conflict(reason: &'static str) -> (&'static str, String) {
+    match reason {
+        "Quit application" => (
+            "app_reserved",
+            "与 macOS 退出应用系统快捷键 (⌘Q) 冲突".to_string(),
+        ),
+        "Close window" if cfg!(target_os = "macos") => {
+            ("app_reserved", "与关闭窗口系统快捷键 (⌘W) 冲突".to_string())
+        }
+        "Close window" => (
+            "system_reserved",
+            "与系统关闭窗口快捷键 (Alt+F4) 冲突".to_string(),
+        ),
+        "Hide window" => (
+            "app_reserved",
+            "与 macOS 隐藏窗口系统快捷键 (⌘H) 冲突".to_string(),
+        ),
+        "Minimize window" => (
+            "app_reserved",
+            "与 macOS 最小化窗口快捷键 (⌘M) 冲突".to_string(),
+        ),
+        "App switcher" => (
+            "system_reserved",
+            "与 macOS 切换应用快捷键 (⌘Tab) 冲突".to_string(),
+        ),
+        "Window switcher" => (
+            "system_reserved",
+            "与 macOS 切换同应用窗口快捷键 (⌘`) 冲突".to_string(),
+        ),
+        "macOS Lock Screen" => (
+            "system_reserved",
+            "与 macOS 锁定屏幕快捷键 (⌃⌘Q) 冲突".to_string(),
+        ),
+        "macOS Log Out" => (
+            "system_reserved",
+            "与 macOS 退出登录快捷键 (⌃⇧⌘Q) 冲突".to_string(),
+        ),
+        "macOS Force Quit" => (
+            "system_reserved",
+            "与 macOS 强制退出窗口快捷键 (⌘⌥Esc) 冲突".to_string(),
+        ),
+        "Spotlight" => (
+            "system_symbolic",
+            "与 macOS 聚光灯搜索 (Spotlight ⌘Space) 冲突".to_string(),
+        ),
+        "Finder Search" => (
+            "system_symbolic",
+            "与 macOS Finder 搜索窗口快捷键 (⌘⌥Space) 冲突".to_string(),
+        ),
+        "macOS Screenshot" => (
+            "system_symbolic",
+            "与 macOS 系统截屏/录屏快捷键冲突".to_string(),
+        ),
+        "Task switcher" => (
+            "system_reserved",
+            "与系统切换窗口快捷键 (Alt+Tab) 冲突".to_string(),
+        ),
+        "Windows Security / Task Manager" => (
+            "system_reserved",
+            "与系统安全快捷键 (Ctrl+Alt+Delete) 冲突".to_string(),
+        ),
+        "Windows Lock Screen" => (
+            "system_reserved",
+            "与 Windows 锁定屏幕快捷键 (Win+L) 冲突".to_string(),
+        ),
+        "Show Desktop" => (
+            "system_reserved",
+            "与 Windows 显示桌面快捷键 (Win+D) 冲突".to_string(),
+        ),
+        "File Explorer" => (
+            "system_reserved",
+            "与 Windows 文件资源管理器快捷键 (Win+E) 冲突".to_string(),
+        ),
+        "Run Dialog" => (
+            "system_reserved",
+            "与 Windows 运行对话框快捷键 (Win+R) 冲突".to_string(),
+        ),
+        "Windows Settings" => (
+            "system_reserved",
+            "与 Windows 设置快捷键 (Win+I) 冲突".to_string(),
+        ),
+        "Clipboard History" => (
+            "system_reserved",
+            "与 Windows 剪贴板历史快捷键 (Win+V) 冲突".to_string(),
+        ),
+        other => ("system_reserved", format!("与系统快捷键 ({other}) 冲突")),
+    }
+}
 
-        if cmd_only && shortcut.key == Code::KeyQ {
-            return Some((
-                "app_reserved",
-                "与 macOS 退出应用系统快捷键 (⌘Q) 冲突".to_string(),
-            ));
-        }
-        if cmd_only && shortcut.key == Code::KeyW {
-            return Some(("app_reserved", "与关闭窗口系统快捷键 (⌘W) 冲突".to_string()));
-        }
-        if cmd_only && shortcut.key == Code::KeyH {
-            return Some((
-                "app_reserved",
-                "与 macOS 隐藏窗口系统快捷键 (⌘H) 冲突".to_string(),
-            ));
-        }
-        if cmd_only && shortcut.key == Code::KeyM {
-            return Some((
-                "app_reserved",
-                "与 macOS 最小化窗口快捷键 (⌘M) 冲突".to_string(),
-            ));
-        }
-        if cmd_only && shortcut.key == Code::Tab {
-            return Some((
-                "system_reserved",
-                "与 macOS 切换应用快捷键 (⌘Tab) 冲突".to_string(),
-            ));
-        }
-        if cmd_only && shortcut.key == Code::Space {
-            return Some((
-                "system_symbolic",
-                "与 macOS 聚光灯搜索 (Spotlight ⌘Space) 冲突".to_string(),
-            ));
-        }
-        if cmd_opt && shortcut.key == Code::Space {
-            return Some((
-                "system_symbolic",
-                "与 macOS Finder 搜索窗口快捷键 (⌘⌥Space) 冲突".to_string(),
-            ));
-        }
-        if cmd_opt && shortcut.key == Code::Escape {
-            return Some((
-                "system_reserved",
-                "与 macOS 强制退出窗口快捷键 (⌘⌥Esc) 冲突".to_string(),
-            ));
-        }
-        if cmd_shift && matches!(shortcut.key, Code::Digit3 | Code::Digit4 | Code::Digit5) {
-            return Some((
-                "system_symbolic",
-                "与 macOS 系统截屏/录屏快捷键冲突".to_string(),
-            ));
-        }
-
-        if let Some(reason) = macos_hotkeys::find_symbolic_hotkey_conflict(shortcut) {
-            return Some(("system_symbolic", reason));
+pub fn detect_static_and_system_conflict(shortcut: &Shortcut) -> Option<(&'static str, String)> {
+    if let Some(kit_canon) = shortcut_to_kit_canonical(shortcut) {
+        if let Some(reason) =
+            kit_shortcuts::static_system_conflict(&kit_canon, cfg!(target_os = "macos"))
+        {
+            return Some(map_static_conflict(reason));
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        let ctrl_alt = mods == (Modifiers::CONTROL | Modifiers::ALT);
-        let alt_only = mods == Modifiers::ALT;
-        if alt_only && shortcut.key == Code::F4 {
-            return Some((
-                "system_reserved",
-                "与系统关闭窗口快捷键 (Alt+F4) 冲突".to_string(),
-            ));
-        }
-        if alt_only && shortcut.key == Code::Tab {
-            return Some((
-                "system_reserved",
-                "与系统切换窗口快捷键 (Alt+Tab) 冲突".to_string(),
-            ));
-        }
-        if ctrl_alt && shortcut.key == Code::Delete {
-            return Some((
-                "system_reserved",
-                "与系统安全快捷键 (Ctrl+Alt+Delete) 冲突".to_string(),
-            ));
-        }
+    #[cfg(target_os = "macos")]
+    if let Some(reason) = macos_hotkeys::find_symbolic_hotkey_conflict(shortcut) {
+        return Some(("system_symbolic", reason));
     }
 
     None
@@ -1138,8 +1180,15 @@ mod tests {
         assert_eq!(normalize_shortcut_string("Shift+A").unwrap(), "Shift+A");
         assert_eq!(normalize_shortcut_string("Numpad0").unwrap(), "Numpad0");
         assert_eq!(normalize_shortcut_string("NumpadAdd").unwrap(), "NumpadAdd");
+        assert_eq!(normalize_shortcut_string("Minus").unwrap(), "-");
         assert!(normalize_shortcut_string("CommandOrControl+Escape").is_err());
         assert!(normalize_shortcut_string("F12").is_ok());
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            normalize_shortcut_string("⌘+⌥+A").unwrap(),
+            "CommandOrControl+Option+A"
+        );
     }
 
     #[test]
@@ -1152,6 +1201,9 @@ mod tests {
 
             let (quit, _) = parse_and_validate_shortcut("Cmd+Q").unwrap();
             assert!(detect_static_and_system_conflict(&quit).is_some());
+
+            let (lock, _) = parse_and_validate_shortcut("Ctrl+Cmd+Q").unwrap();
+            assert!(detect_static_and_system_conflict(&lock).is_some());
 
             for safe in ["A", "C", "Q", "Shift+J", "F8"] {
                 let (sc, _) = parse_and_validate_shortcut(safe).unwrap();

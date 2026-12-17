@@ -226,6 +226,11 @@ describe("updater UI and localization parity", () => {
     );
     expect(downloadingHtml).toContain("ah-update-btn");
     expect(downloadingHtml).toContain("ah-update-ring-fill");
+    expect(downloadingHtml).toContain('aria-label="Settings"');
+    expect(downloadingHtml).not.toContain('aria-label="Appearance"');
+    expect(downloadingHtml).not.toContain('aria-label="EN"');
+    expect(downloadingHtml).not.toContain('aria-label="外观"');
+    expect(downloadingHtml).not.toContain('aria-label="中文"');
 
     const webHtml = renderWithAppProviders(
       createElement(AppTopBar, {
