@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "t3-antigravity-manager"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "dirs",
