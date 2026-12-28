@@ -350,8 +350,13 @@ describe("UI visual and interaction invariants", () => {
     const settingsSrc = readFileSync(new URL("../src/client/components/SettingsModal.tsx", import.meta.url), "utf8");
     expect(settingsSrc).toContain("t.modals.appearanceLabel");
     expect(settingsSrc).toContain("t.modals.languageLabel");
+    expect(settingsSrc).toContain("t.modals.settingsNavWindow");
     expect(settingsSrc).toContain("t.modals.headerStyleLabel");
     expect(settingsSrc).toContain("w-[var(--kit-control-w)]");
+    expect(settingsSrc).not.toContain("titleControl=");
+    expect(settingsSrc).toContain("handleCloseToTrayChange");
+    expect(settingsSrc).toContain("handleToggleShortcutChange");
+    expect(settingsSrc).toContain("handleAutoResolveShortcutChange");
 
     const topBarSrc = readFileSync(new URL("../src/client/components/AppTopBar.tsx", import.meta.url), "utf8");
     expect(topBarSrc).not.toContain("DropdownMenu");

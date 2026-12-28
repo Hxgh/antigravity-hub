@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   ExternalLink,
   Globe,
   Info,
@@ -84,7 +85,7 @@ import {
 import { IntegrationsSection } from "./settings/IntegrationsSection";
 import { WebAccessSection } from "./settings/WebAccessSection";
 
-export type SettingsSection = "general" | "integrations" | "web" | "devices" | "about";
+export type SettingsSection = "general" | "window" | "integrations" | "web" | "devices" | "about";
 
 type SettingsPendingConfirm =
   | { kind: "revoke_device"; device: AuthorizedDeviceInfo }
@@ -181,11 +182,14 @@ export function SettingsModal({
   const t3ApplyLimitHintId = useId();
   const t3ApplyMinQuotaHintId = useId();
 
-  const [activeSection, setActiveSection] = useState<SettingsSection>(initialTab);
+  const resolvedInitialTab: SettingsSection =
+    initialTab === "window" && !isDesktop ? "general" : initialTab;
+  const [activeSection, setActiveSection] = useState<SettingsSection>(resolvedInitialTab);
   const dialogContentRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<SettingsSection, HTMLElement | null>>({
     general: null,
+    window: null,
     integrations: null,
     web: null,
     devices: null,
@@ -193,6 +197,7 @@ export function SettingsModal({
   });
   const mobileNavRefs = useRef<Record<SettingsSection, HTMLButtonElement | null>>({
     general: null,
+    window: null,
     integrations: null,
     web: null,
     devices: null,
@@ -338,15 +343,6 @@ export function SettingsModal({
     autoRefreshIntervalMinutes: validAutoRefreshInterval && parsedAutoRefreshInterval !== savedAutoRefreshInterval
       ? parsedAutoRefreshInterval
       : undefined,
-    closeToTray: closeToTray === savedSettings.closeToTray ? undefined : closeToTray,
-    toggleShortcut:
-      isDesktop && toggleShortcut.trim() !== savedToggleShortcut
-        ? toggleShortcut.trim()
-        : undefined,
-    autoResolveShortcutConflict:
-      isDesktop && autoResolveShortcut !== savedAutoResolveShortcut
-        ? autoResolveShortcut
-        : undefined,
     quotaConcurrency:
       validConcurrency && parsedConcurrency !== savedQuotaConcurrency
         ? parsedConcurrency
@@ -391,10 +387,10 @@ export function SettingsModal({
   // Position to initialTab after the settings portal mounts.
   useLayoutEffect(() => {
     const raf = window.requestAnimationFrame(() => {
-      scrollToSection(initialTab, "instant");
+      scrollToSection(resolvedInitialTab, "instant");
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [initialTab, scrollToSection]);
+  }, [resolvedInitialTab, scrollToSection]);
 
   // Keep mobile horizontal nav synced with the active section.
   useEffect(() => {
@@ -416,7 +412,9 @@ export function SettingsModal({
     }
 
     const activationY = container.scrollTop + 48;
-    const order: SettingsSection[] = ["general", "integrations", "web", "devices", "about"];
+    const order: SettingsSection[] = isDesktop
+      ? ["general", "window", "integrations", "web", "devices", "about"]
+      : ["general", "integrations", "web", "devices", "about"];
     let nextActive: SettingsSection = "general";
     for (const key of order) {
       const el = sectionRefs.current[key];
@@ -541,34 +539,18 @@ export function SettingsModal({
     setError(null);
     setBusyAction("save");
     let savedAppSettings = false;
-    let toastMessage = t.toasts.settingsSaved;
     try {
       if (appSettingsChanged) {
         const nextSettings = await updateSettings(appChanges);
         setSavedSettings(nextSettings);
         setProxyUrl(nextSettings.globalProxy.proxyUrl);
-        setToggleShortcut(
-          nextSettings.toggleShortcut === undefined
-            ? DEFAULT_TOGGLE_SHORTCUT
-            : (nextSettings.toggleShortcut ?? "")
-        );
-        setAutoResolveShortcut(nextSettings.autoResolveShortcutConflict ?? true);
-        if (
-          appChanges.toggleShortcut &&
-          nextSettings.toggleShortcut &&
-          nextSettings.toggleShortcut !== appChanges.toggleShortcut
-        ) {
-          toastMessage = interpolate(t.toasts.shortcutAutoResolved, {
-            shortcut: formatShortcutReadable(nextSettings.toggleShortcut),
-          });
-        }
         savedAppSettings = true;
       }
 
       if (webSettingsChanged) {
         setWs(await saveWebConfig());
       }
-      onSaved(toastMessage);
+      onSaved(t.toasts.settingsSaved);
       onClose();
     } catch (err) {
       if (savedAppSettings) onUpdated();
@@ -736,11 +718,93 @@ export function SettingsModal({
     icon: typeof SlidersHorizontal;
   }> = [
     { key: "general", label: t.modals.settingsNavGeneral, icon: SlidersHorizontal },
+    ...(isDesktop
+      ? [{ key: "window" as const, label: t.modals.settingsNavWindow, icon: AppWindow }]
+      : []),
     { key: "integrations", label: t.modals.settingsNavIntegrations, icon: Wrench },
     { key: "web", label: t.modals.settingsNavWeb, icon: Globe },
     { key: "devices", label: t.modals.settingsNavDevices, icon: Laptop },
     { key: "about", label: t.modals.settingsNavAbout, icon: Info },
   ];
+
+  async function handleCloseToTrayChange(nextCloseToTray: boolean) {
+    if (!isDesktop || busyAction || nextCloseToTray === savedSettings.closeToTray) return;
+    setError(null);
+    setBusyAction("closeToTray");
+    try {
+      const nextSettings = await updateSettings({ closeToTray: nextCloseToTray });
+      setSavedSettings(nextSettings);
+      setCloseToTray(nextSettings.closeToTray);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleToggleShortcutChange(nextShortcut: string) {
+    const trimmed = nextShortcut.trim();
+    if (!isDesktop || busyAction || trimmed === savedToggleShortcut) return;
+    setError(null);
+    setBusyAction("toggleShortcut");
+    try {
+      const nextSettings = await updateSettings({
+        toggleShortcut: trimmed,
+        autoResolveShortcutConflict: autoResolveShortcut,
+      });
+      const resolvedShortcut =
+        nextSettings.toggleShortcut === undefined
+          ? DEFAULT_TOGGLE_SHORTCUT
+          : (nextSettings.toggleShortcut ?? "");
+      setSavedSettings(nextSettings);
+      setToggleShortcut(resolvedShortcut);
+      setAutoResolveShortcut(nextSettings.autoResolveShortcutConflict ?? true);
+      onUpdated();
+      if (trimmed && resolvedShortcut && resolvedShortcut !== trimmed) {
+        onNotice?.(
+          interpolate(t.toasts.shortcutAutoResolved, {
+            shortcut: formatShortcutReadable(resolvedShortcut),
+          })
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleAutoResolveShortcutChange(nextEnabled: boolean) {
+    if (!isDesktop || busyAction || nextEnabled === savedAutoResolveShortcut) return;
+    setError(null);
+    setBusyAction("autoResolveShortcut");
+    try {
+      const nextSettings = await updateSettings({
+        autoResolveShortcutConflict: nextEnabled,
+      });
+      const resolvedShortcut =
+        nextSettings.toggleShortcut === undefined
+          ? DEFAULT_TOGGLE_SHORTCUT
+          : (nextSettings.toggleShortcut ?? "");
+      const previousShortcut = savedToggleShortcut;
+      setSavedSettings(nextSettings);
+      setToggleShortcut(resolvedShortcut);
+      setAutoResolveShortcut(nextSettings.autoResolveShortcutConflict ?? true);
+      onUpdated();
+      if (nextEnabled && resolvedShortcut && resolvedShortcut !== previousShortcut) {
+        onNotice?.(
+          interpolate(t.toasts.shortcutAutoResolved, {
+            shortcut: formatShortcutReadable(resolvedShortcut),
+          })
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   async function handleToggleAutoStart(nextEnabled: boolean) {
     if (!isDesktop || busyAction) return;
@@ -986,141 +1050,9 @@ export function SettingsModal({
                         <option value="en-US">English</option>
                       </Select>
                     </SettingRow>
-
-                    <SettingRow
-                      title={t.modals.headerStyleLabel}
-                      description={t.modals.headerStyleHint}
-                    >
-                      <Select
-                        aria-label={t.modals.headerStyleLabel}
-                        value={headerStyle}
-                        disabled={Boolean(busyAction)}
-                        onChange={(e) => handleHeaderStyleChange(e.target.value as HeaderStyle)}
-                        className="h-8 w-[var(--kit-control-w)] max-w-full"
-                      >
-                        <option value="standard">{t.modals.headerStyleStandard}</option>
-                        <option value="compact">{t.modals.headerStyleCompact}</option>
-                      </Select>
-                    </SettingRow>
                   </SettingGroup>
 
                   <SettingGroup>
-                    <SettingRow
-                      title={t.modals.closeBehaviorLabel}
-                      description={
-                        closeToTray
-                          ? t.modals.closeBehaviorTrayHint
-                          : t.modals.closeBehaviorQuitHint
-                      }
-                    >
-                      <Select
-                        aria-label={t.modals.closeBehaviorLabel}
-                        value={closeToTray ? "tray" : "quit"}
-                        disabled={Boolean(busyAction)}
-                        onChange={(e) => setCloseToTray(e.target.value === "tray")}
-                        className="h-8 w-[var(--kit-control-w)] max-w-full"
-                      >
-                        <option value="tray">{t.modals.closeBehaviorTray}</option>
-                        <option value="quit">{t.modals.closeBehaviorQuit}</option>
-                      </Select>
-                    </SettingRow>
-
-                    <SettingRow
-                      title={t.modals.toggleShortcutLabel}
-                      description={t.modals.toggleShortcutHint}
-                      stack
-                    >
-                      <ShortcutField
-                        value={toggleShortcut}
-                        autoResolve={autoResolveShortcut}
-                        disabled={Boolean(busyAction)}
-                        isDesktop={isDesktop}
-                        onChange={setToggleShortcut}
-                        onRecordingChange={setIsRecordingShortcut}
-                      />
-                    </SettingRow>
-
-                    {isDesktop && (
-                      <>
-                        <SettingRow
-                          title={t.modals.shortcutAutoResolveLabel}
-                          description={t.modals.shortcutAutoResolveHint}
-                          titleControl={
-                            <Switch
-                              checked={autoResolveShortcut}
-                              disabled={Boolean(busyAction)}
-                              aria-label={t.modals.shortcutAutoResolveLabel}
-                              onCheckedChange={setAutoResolveShortcut}
-                            />
-                          }
-                        />
-
-                        <SettingRow
-                          title={t.modals.autoStartLabel}
-                          description={
-                            autoStart && !autoStart.supported
-                              ? autoStart.reason ?? t.modals.autoStartUnsupported
-                              : t.modals.autoStartHint
-                          }
-                          titleControl={
-                            <Switch
-                              checked={Boolean(autoStart?.enabled)}
-                              disabled={
-                                Boolean(busyAction) || !autoStart || !autoStart.supported
-                              }
-                              aria-label={t.modals.autoStartLabel}
-                              onCheckedChange={(checked) => void handleToggleAutoStart(checked)}
-                            />
-                          }
-                        />
-
-                        <SettingRow
-                          title={t.modals.windowSizeLabel}
-                          description={
-                            windowSize
-                              ? windowSize.maximized
-                                ? interpolate(t.modals.windowSizeMaximized, {
-                                    width: windowSize.defaultWidth,
-                                    height: windowSize.defaultHeight,
-                                  })
-                                : interpolate(t.modals.windowSizeCurrent, {
-                                    width: windowSize.width,
-                                    height: windowSize.height,
-                                  })
-                              : interpolate(t.modals.windowSizeCurrent, {
-                                  width: 1120,
-                                  height: 740,
-                                })
-                          }
-                        >
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="default"
-                            className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
-                            disabled={
-                              Boolean(busyAction) || !windowSize || windowSize.isDefault
-                            }
-                            onClick={() => void handleResetWindowSize()}
-                          >
-                            {busyAction === "resetWindowSize" ? (
-                              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3.5 w-3.5" />
-                            )}
-                            <span>
-                              {busyAction === "resetWindowSize"
-                                ? t.modals.windowSizeResetting
-                                : interpolate(t.modals.windowSizeReset, {
-                                    width: windowSize?.defaultWidth ?? 1120,
-                                    height: windowSize?.defaultHeight ?? 740,
-                                  })}
-                            </span>
-                          </Button>
-                        </SettingRow>
-                      </>
-                    )}
-
                     <SettingRow
                       title={t.modals.autoRefreshOnEnter}
                       description={
@@ -1128,34 +1060,34 @@ export function SettingsModal({
                           ? t.modals.autoRefreshOnEnterHint
                           : t.modals.autoRefreshOffHint
                       }
-                      titleControl={
+                    >
+                      <div className="flex items-center gap-3">
+                        {autoRefreshOnEnter && (
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <Input
+                              type="number"
+                              min={1}
+                              max={1440}
+                              step={1}
+                              required
+                              aria-label={t.modals.autoRefreshInterval}
+                              value={autoRefreshInterval}
+                              disabled={Boolean(busyAction)}
+                              onChange={(e) => setAutoRefreshInterval(e.target.value)}
+                              className="w-[4.5rem] font-mono tabular-nums"
+                            />
+                            <span aria-hidden="true" className="text-muted-foreground">
+                              {t.modals.autoRefreshIntervalUnit}
+                            </span>
+                          </div>
+                        )}
                         <Switch
                           checked={autoRefreshOnEnter}
                           disabled={Boolean(busyAction)}
                           aria-label={t.modals.autoRefreshOnEnter}
                           onCheckedChange={setAutoRefreshOnEnter}
                         />
-                      }
-                    >
-                      {autoRefreshOnEnter && (
-                        <div className="flex items-center gap-1.5 whitespace-nowrap">
-                          <Input
-                            type="number"
-                            min={1}
-                            max={1440}
-                            step={1}
-                            required
-                            aria-label={t.modals.autoRefreshInterval}
-                            value={autoRefreshInterval}
-                            disabled={Boolean(busyAction)}
-                            onChange={(e) => setAutoRefreshInterval(e.target.value)}
-                            className="w-[4.5rem] font-mono tabular-nums"
-                          />
-                          <span aria-hidden="true" className="text-muted-foreground">
-                            {t.modals.autoRefreshIntervalUnit}
-                          </span>
-                        </div>
-                      )}
+                      </div>
                     </SettingRow>
 
                     <SettingRow
@@ -1213,6 +1145,147 @@ export function SettingsModal({
                     </SettingRow>
                   </SettingGroup>
                 </section>
+
+                {isDesktop && (
+                  <section
+                    ref={(el) => {
+                      sectionRefs.current.window = el;
+                    }}
+                    className="space-y-3"
+                  >
+                    <SettingHeader title={t.modals.settingsNavWindow} />
+
+                    <SettingGroup>
+                      <SettingRow
+                        title={t.modals.headerStyleLabel}
+                        description={t.modals.headerStyleHint}
+                      >
+                        <Select
+                          aria-label={t.modals.headerStyleLabel}
+                          value={headerStyle}
+                          disabled={Boolean(busyAction)}
+                          onChange={(e) => handleHeaderStyleChange(e.target.value as HeaderStyle)}
+                          className="h-8 w-[var(--kit-control-w)] max-w-full"
+                        >
+                          <option value="standard">{t.modals.headerStyleStandard}</option>
+                          <option value="compact">{t.modals.headerStyleCompact}</option>
+                        </Select>
+                      </SettingRow>
+
+                      <SettingRow
+                        title={t.modals.windowSizeLabel}
+                        description={
+                          windowSize
+                            ? windowSize.maximized
+                              ? interpolate(t.modals.windowSizeMaximized, {
+                                  width: windowSize.defaultWidth,
+                                  height: windowSize.defaultHeight,
+                                })
+                              : interpolate(t.modals.windowSizeCurrent, {
+                                  width: windowSize.width,
+                                  height: windowSize.height,
+                                })
+                            : interpolate(t.modals.windowSizeCurrent, {
+                                width: 1120,
+                                height: 740,
+                              })
+                        }
+                      >
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="default"
+                          className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
+                          disabled={
+                            Boolean(busyAction) || !windowSize || windowSize.isDefault
+                          }
+                          onClick={() => void handleResetWindowSize()}
+                        >
+                          {busyAction === "resetWindowSize" ? (
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {busyAction === "resetWindowSize"
+                              ? t.modals.windowSizeResetting
+                              : interpolate(t.modals.windowSizeReset, {
+                                  width: windowSize?.defaultWidth ?? 1120,
+                                  height: windowSize?.defaultHeight ?? 740,
+                                })}
+                          </span>
+                        </Button>
+                      </SettingRow>
+                    </SettingGroup>
+
+                    <SettingGroup>
+                      <SettingRow
+                        title={t.modals.closeBehaviorLabel}
+                        description={
+                          closeToTray
+                            ? t.modals.closeBehaviorTrayHint
+                            : t.modals.closeBehaviorQuitHint
+                        }
+                      >
+                        <Select
+                          aria-label={t.modals.closeBehaviorLabel}
+                          value={closeToTray ? "tray" : "quit"}
+                          disabled={Boolean(busyAction)}
+                          onChange={(e) => void handleCloseToTrayChange(e.target.value === "tray")}
+                          className="h-8 w-[var(--kit-control-w)] max-w-full"
+                        >
+                          <option value="tray">{t.modals.closeBehaviorTray}</option>
+                          <option value="quit">{t.modals.closeBehaviorQuit}</option>
+                        </Select>
+                      </SettingRow>
+
+                      <SettingRow
+                        title={t.modals.autoStartLabel}
+                        description={
+                          autoStart && !autoStart.supported
+                            ? autoStart.reason ?? t.modals.autoStartUnsupported
+                            : t.modals.autoStartHint
+                        }
+                      >
+                        <Switch
+                          checked={Boolean(autoStart?.enabled)}
+                          disabled={
+                            Boolean(busyAction) || !autoStart || !autoStart.supported
+                          }
+                          aria-label={t.modals.autoStartLabel}
+                          onCheckedChange={(checked) => void handleToggleAutoStart(checked)}
+                        />
+                      </SettingRow>
+
+                      <SettingRow
+                        title={t.modals.toggleShortcutLabel}
+                        description={t.modals.toggleShortcutHint}
+                        stack
+                      >
+                        <ShortcutField
+                          value={toggleShortcut}
+                          autoResolve={autoResolveShortcut}
+                          disabled={Boolean(busyAction)}
+                          isDesktop={isDesktop}
+                          onChange={(next) => void handleToggleShortcutChange(next)}
+                          onRecordingChange={setIsRecordingShortcut}
+                        />
+                      </SettingRow>
+
+                      <SettingRow
+                        title={t.modals.shortcutAutoResolveLabel}
+                        description={t.modals.shortcutAutoResolveHint}
+                      >
+                        <Switch
+                          checked={autoResolveShortcut}
+                          disabled={Boolean(busyAction)}
+                          aria-label={t.modals.shortcutAutoResolveLabel}
+                          onCheckedChange={(checked) => void handleAutoResolveShortcutChange(checked)}
+                        />
+                      </SettingRow>
+                    </SettingGroup>
+                  </section>
+                )}
 
                 <IntegrationsSection
                   sectionRef={(el) => {
