@@ -1030,12 +1030,13 @@ html.os-macos .ah-controls-bar {
   overflow: visible;
 }
 
-.ah-update-btn.is-error {
-  color: var(--status-danger);
+.ah-icon-btn.ah-update-btn {
+  border: 0;
+  color: var(--foreground);
 }
 
-.ah-update-btn.is-ready {
-  color: var(--status-success);
+.ah-icon-btn.ah-update-btn.is-paused {
+  color: var(--muted-foreground);
 }
 
 .ah-icon-btn.lg svg.ah-update-ring {
@@ -1061,12 +1062,33 @@ html.os-macos .ah-controls-bar {
   transition: stroke-dashoffset 140ms linear;
 }
 
-.ah-update-btn.is-ready .ah-update-ring-fill {
-  stroke: var(--status-success);
-}
-
 .ah-update-btn.is-paused .ah-update-ring-fill {
   stroke: var(--muted-foreground);
+}
+
+.ah-update-slider {
+  width: 32%;
+  margin-inline: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ah-update-ring.is-spinning {
+    animation: ah-update-spin 1.1s linear infinite;
+  }
+
+  .ah-update-slider.is-moving {
+    animation: ah-update-slide 1.1s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes ah-update-spin {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
+}
+
+@keyframes ah-update-slide {
+  from { transform: translateX(-106%); }
+  to { transform: translateX(106%); }
 }
 
 .ah-update-dot {

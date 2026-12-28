@@ -4,6 +4,8 @@
   "description": "Default desktop capabilities for Antigravity Hub",
   "windows": ["main"],
   "permissions": [
+    "allow-desktop-commands",
+    "allow-update-commands",
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

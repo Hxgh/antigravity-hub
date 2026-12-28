@@ -758,14 +758,14 @@ export function getUpdateState(): Promise<UpdateState> {
   if (!isTauriRuntime()) {
     return Promise.resolve({ status: "idle" });
   }
-  return invoke<UpdateState>("get_update_state");
+  return invoke<UpdateState>("update_state");
 }
 
 export function checkForUpdate(silent = false): Promise<UpdateState> {
   if (!isTauriRuntime()) {
     return Promise.resolve({ status: "idle" });
   }
-  return invoke<UpdateState>("check_for_update", { silent });
+  return invoke<UpdateState>("check_update", { silent });
 }
 
 export function downloadUpdate(): Promise<UpdateState> {
@@ -779,14 +779,14 @@ export function pauseUpdateDownload(): Promise<UpdateState> {
   if (!isTauriRuntime()) {
     throw new Error("Updates are only available in the Desktop app.");
   }
-  return invoke<UpdateState>("pause_update_download");
+  return invoke<UpdateState>("pause_update");
 }
 
 export function cancelUpdateDownload(): Promise<UpdateState> {
   if (!isTauriRuntime()) {
     throw new Error("Updates are only available in the Desktop app.");
   }
-  return invoke<UpdateState>("cancel_update_download");
+  return invoke<UpdateState>("cancel_update");
 }
 
 export function installUpdate(): Promise<UpdateState> {
@@ -798,7 +798,7 @@ export function installUpdate(): Promise<UpdateState> {
 
 export function openReleaseUrl(url: string): Promise<void> {
   if (isTauriRuntime()) {
-    return invoke<void>("open_release_url", { url });
+    return invoke<void>("open_url", { url });
   }
   if (typeof window !== "undefined") {
     window.open(url, "_blank", "noopener,noreferrer");
@@ -813,7 +813,7 @@ export function subscribeUpdateState(onState: (state: UpdateState) => void): () 
   let active = true;
   let unlisten: (() => void) | undefined;
   void import("@tauri-apps/api/event").then(({ listen }) =>
-    listen<UpdateState>("update-state", (event) => {
+    listen<UpdateState>("kit-update-state", (event) => {
       if (active) onState(event.payload);
     }).then((fn) => {
       if (active) unlisten = fn;

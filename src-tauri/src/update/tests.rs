@@ -19,6 +19,28 @@ use super::{
     ManagerState, PlatformKind, StateSink, UpdateState,
 };
 
+// Offline ED fixtures signed with a disposable test key; no signing key is retained.
+pub(super) const FIXTURE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUldSZ3lmdnY4WStmek9ueEtGUXJvaUNTcjZxNTBteWlKRUM0OXdZNXBMV2I2SW1MdkNvWUpOeXIK";
+const WIN_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUlVSZ3lmdnY4WStmek52aWJibldlQVlEbVVSQ0tWME1QeGl0N3Vpa2pSZDVrUCtWZ0lvMTE4aXNERmtkOEVoWmkwb0kxY3MzaDhPSHZyNml0RWE4eXE2dXR3Yk1LOU5ta3dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxCWZpbGU6YW50aWdyYXZpdHktaHViXzAuMi4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuMApZR2FSdFdtYlNnMDJKb2tXRjhiNU9qWFEyOHRiQmJqbmk5OERlT2hiRHdWbWJBeFNyVWNhU0tuWmkwMUg4UDMvbmhIbU5DUVhGQ1BvSnNuNE43NVdDZz09Cg==";
+const API_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUlVSZ3lmdnY4WStmekhzd0phYlBkd09ZTFpYbkpTcDdoanNsb0piVnVLQnEvS1lxdlVSbHdVenlFK0k4cmlKeDYzb1N4T2dsdE80ekRDdHhNS21TcmFVc2huODRBbW9nRGc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxCWZpbGU6YW50aWdyYXZpdHktaHViXzAuMi4wX21hY29zLWFybTY0LmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMApsT09mTjVQSUlZR1NNelp5NVhzdFh6ekdhRTl3aWQ5cWRlbGpRdjBmbkRKY3N2d282T0xqSCsyT3NQem5jSmRZZk1sRUlBNlR3QThVUnNIaDZ1VDNEdz09Cg==";
+const HTML_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUlVSZ3lmdnY4WStmekhzd0phYlBkd09ZTFpYbkpTcDdoanNsb0piVnVLQnEvS1lxdlVSbHdVenlFK0k4cmlKeDYzb1N4T2dsdE80ekRDdHhNS21TcmFVc2huODRBbW9nRGc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxCWZpbGU6YW50aWdyYXZpdHktaHViXzAuMy4wX21hY29zLWFybTY0LXVuc2lnbmVkLmFwcC50YXIuZ3oJdmVyc2lvbjowLjMuMApvWG00OFhuRUFqMHlWbXdwTTVuSmhXUlNVejlqSzlmVWNpTHp4NkxLb3pJQVBvdWRrK09EcDJoVUs3c25lMSt4a1paSjVod0Rkd1ZjdzAxWHp0bFhEdz09Cg==";
+const RANGE_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUlVSZ3lmdnY4WStmekd1ZmpVTnUxdmRadkxwVjNLLy9kR1VUMG1VajJCazJEZFpJWnQ1OWZlNmpUKy82S0huQjR6RkJGWXJGckNPRzhFdDdPdXRTY2M0UTRLOEgySHBsaUEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxCWZpbGU6YW50aWdyYXZpdHktaHViXzAuNC4wX21hY29zLWFybTY0LXVuc2lnbmVkLmFwcC50YXIuZ3oJdmVyc2lvbjowLjQuMApFNHM0dENnQjVOdWhoQmRPVHVwUzQyd0U5YlBBRXh5elBTTWVBUTBoSFNjQUVFUUU4bDJhMUVqQ0RDUU1ZUTBKT3ZyZmx5Mk5jU0U5dk0vTFhHSHFBZz09Cg==";
+const CORRUPT_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IGZpeHR1cmUKUlVSZ3lmdnY4WStmelBNeGtyUGwyOWdYL2QvRFhKVm9hVDBMcCtEOVlpSGZSRUJTR1hVeDFyV1FwVFdhZUdnVGFFZnlJS2JlUkI4cExjcWdXblM3Yi9zTC9CdHl0bXo4YkFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxCWZpbGU6YW50aWdyYXZpdHktaHViXzAuNS4wX21hY29zLWFybTY0LXVuc2lnbmVkLmFwcC50YXIuZ3oJdmVyc2lvbjowLjUuMApmeDMwMlE2VFMwL0RSSklKakxGT0RrZTNuOHNnUzQ3OU9SWlJ1L2NiUjJ1WXpZZDZGZmV2aFZPdzRMR1J1U25oOFFHTU5FSGJPaE9pZWZhanZUbmZDZz09Cg==";
+
+#[test]
+fn release_key_is_valid_and_distinct_from_fixtures() {
+    let key =
+        crate::kit::update_verify::decode_minisign_pubkey(include_str!("../../update.key.pub"))
+            .unwrap();
+    assert!(crate::kit::update_verify::verify_signature_metadata(
+        Some(&key),
+        Some(WIN_SIG),
+        "0.2.0",
+        "antigravity-hub_0.2.0_x64-setup.exe"
+    )
+    .is_err());
+}
+
 #[derive(Clone)]
 struct MockResp {
     status: u16,
@@ -187,6 +209,7 @@ async fn resolves_windows_nsis_from_latest_manifest() {
                     "platforms": {
                         "windows-x86_64": {
                             "url": format!("{base}/download/antigravity-hub_0.2.0_x64-setup.exe"),
+                            "signature": WIN_SIG,
                             "sha256": expected_sha.clone(),
                             "size": payload_size
                         },
@@ -252,16 +275,29 @@ fn cleans_notes_and_parses_sha256_sums() {
 #[test]
 fn cleanup_removes_stale_archives_parts_and_staging_dirs() {
     let dir = tempfile::tempdir().unwrap();
-    let stale_tar = dir.path().join("antigravity-hub_0.1.0_macos-arm64.app.tar.gz");
+    let stale_tar = dir
+        .path()
+        .join("antigravity-hub_0.1.0_macos-arm64.app.tar.gz");
     let stale_part = dir
         .path()
         .join("antigravity-hub_0.1.0_macos-arm64.app.tar.gz.part");
-    let newer_tar = dir.path().join("antigravity-hub_0.2.0_macos-arm64.app.tar.gz");
+    let newer_tar = dir
+        .path()
+        .join("antigravity-hub_0.2.0_macos-arm64.app.tar.gz");
     let staging = dir.path().join("staging-123");
     std::fs::create_dir_all(&staging).unwrap();
-    std::fs::File::create(&stale_tar).unwrap().write_all(b"old").unwrap();
-    std::fs::File::create(&stale_part).unwrap().write_all(b"oldpart").unwrap();
-    std::fs::File::create(&newer_tar).unwrap().write_all(b"new").unwrap();
+    std::fs::File::create(&stale_tar)
+        .unwrap()
+        .write_all(b"old")
+        .unwrap();
+    std::fs::File::create(&stale_part)
+        .unwrap()
+        .write_all(b"oldpart")
+        .unwrap();
+    std::fs::File::create(&newer_tar)
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
 
     cleanup_stale_cache_in_dir(dir.path(), &parse_semver("0.1.0").unwrap());
     assert!(!stale_tar.exists());
@@ -313,7 +349,13 @@ async fn signed_build_refuses_unsigned_only_manifest() {
     )
     .await;
 
-    assert!(matches!(res, UpdateState::Error { stage: ErrorStage::Check, .. }));
+    assert!(matches!(
+        res,
+        UpdateState::Error {
+            stage: ErrorStage::Check,
+            ..
+        }
+    ));
     server.abort();
 }
 
@@ -329,6 +371,7 @@ async fn resolves_via_api_and_html_fallbacks_with_sha256sums() {
     let (base, server1) = spawn_mock_server(Arc::new(move |path, _| {
         let b = bh.lock().unwrap().clone();
         match path {
+            "/pkg.tar.gz.sig" => MockResp::text(200, API_SIG),
             "/api/releases?per_page=15" => MockResp::json(
                 200,
                 serde_json::json!([
@@ -408,6 +451,7 @@ async fn resolves_via_api_and_html_fallbacks_with_sha256sums() {
                 200,
                 "<a href=\"/Hxgh/antigravity-hub/releases/download/v0.3.0/antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\">dl</a>",
             ),
+            "/releases/download/v0.3.0/antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz.sig" => MockResp::text(200, HTML_SIG),
             "/releases/download/v0.3.0/SHA256SUMS.txt" => MockResp::text(
                 200,
                 format!("{sha}  antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\n"),
@@ -438,7 +482,11 @@ async fn resolves_via_api_and_html_fallbacks_with_sha256sums() {
     )
     .await;
     match st2 {
-        UpdateState::Available { version, asset_name, .. } => {
+        UpdateState::Available {
+            version,
+            asset_name,
+            ..
+        } => {
             assert_eq!(version, "0.3.0");
             assert_eq!(
                 asset_name,
@@ -474,6 +522,7 @@ async fn range_pause_resume_and_sha256_verification() {
                     "platforms": {
                         "darwin-aarch64-unsigned": {
                             "url": format!("{b}/download/antigravity-hub_0.4.0_macos-arm64-unsigned.app.tar.gz"),
+                            "signature": RANGE_SIG,
                             "sha256": expected_sha,
                             "size": total_len
                         }
@@ -554,15 +603,21 @@ async fn range_pause_resume_and_sha256_verification() {
     // Wait until progress reports non-zero bytes written before pausing.
     let mut saw_bytes = false;
     for _ in 0..80 {
-        if let UpdateState::Downloading { downloaded_bytes, .. } = mgr.snapshot().await {
-            if downloaded_bytes > 0 {
+        if let UpdateState::Downloading {
+            downloaded,
+            speed_bps,
+            ..
+        } = mgr.snapshot().await
+        {
+            if downloaded > 0 {
+                assert!(speed_bps > 0);
                 saw_bytes = true;
                 break;
             }
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert!(saw_bytes, "expected non-zero downloaded_bytes before pause");
+    assert!(saw_bytes, "expected non-zero downloaded before pause");
     let _ = mgr.pause_download().await;
 
     let mut paused_ok = false;
@@ -576,18 +631,14 @@ async fn range_pause_resume_and_sha256_verification() {
     assert!(paused_ok, "expected Paused state after pause_download");
 
     // Resume via start_download_with_sink and verify HTTP 206 Range + Ready
-    start_download_with_sink(
-        &mgr,
-        endpoints,
-        cache_dir.path().to_path_buf(),
-        sink,
-    )
-    .await
-    .unwrap();
+    start_download_with_sink(&mgr, endpoints, cache_dir.path().to_path_buf(), sink)
+        .await
+        .unwrap();
 
     let mut ready_ok = false;
     for _ in 0..60 {
-        if matches!(mgr.snapshot().await, UpdateState::Ready { total_bytes, .. } if total_bytes == total_len as u64) {
+        if matches!(mgr.snapshot().await, UpdateState::Ready { total, .. } if total == total_len as u64)
+        {
             ready_ok = true;
             break;
         }
@@ -603,6 +654,64 @@ async fn range_pause_resume_and_sha256_verification() {
         .path()
         .join("antigravity-hub_0.4.0_macos-arm64-unsigned.app.tar.gz");
     assert_eq!(std::fs::read(&final_file).unwrap(), payload);
+
+    let candidate = mgr.inner.lock().await.candidate.clone().unwrap();
+    let verify = super::verify_artifact;
+    assert_eq!(
+        verify(&final_file, &candidate).await.unwrap(),
+        total_len as u64
+    );
+    for bad in ["", "!", API_SIG] {
+        let mut c = candidate.clone();
+        c.signature = bad.into();
+        assert!(super::resolve::validate_candidate(c.clone()).is_err());
+        assert!(verify(&final_file, &c).await.is_err());
+    }
+    let mut wrong = candidate.clone();
+    wrong.version = "0.4.1".into();
+    assert!(super::resolve::validate_candidate(wrong.clone()).is_err());
+    assert!(verify(&final_file, &wrong).await.is_err());
+    wrong = candidate.clone();
+    wrong.asset_name = "antigravity-hub_other.app.tar.gz".into();
+    assert!(super::resolve::validate_candidate(wrong.clone()).is_err());
+    assert!(verify(&final_file, &wrong).await.is_err());
+    wrong = candidate.clone();
+    wrong.total += 1;
+    assert!(verify(&final_file, &wrong)
+        .await
+        .unwrap_err()
+        .contains("size mismatch"));
+
+    let check_cache = || async {
+        let endpoints = EndpointConfig {
+            release_base: base.clone(),
+            api_base: format!("{base}/api"),
+            allow_insecure_localhost: true,
+        };
+        check_with_options(
+            &ManagerState::default(),
+            &endpoints,
+            Some(cache_dir.path()),
+            false,
+            "0.1.0",
+            PlatformKind::DarwinAarch64,
+            false,
+            sink_collector().0,
+        )
+        .await
+    };
+    assert!(matches!(check_cache().await, UpdateState::Ready { .. }));
+    let tampered = vec![0; total_len];
+    std::fs::write(&final_file, &tampered).unwrap();
+    wrong = candidate.clone();
+    wrong.sha256 = sha256_hex(&tampered);
+    assert!(verify(&final_file, &wrong)
+        .await
+        .unwrap_err()
+        .contains("signature verification failed"));
+    assert!(matches!(check_cache().await, UpdateState::Available { .. }));
+    assert!(!final_file.exists());
+    std::fs::write(&final_file, &payload).unwrap();
 
     // Cancel clears cached archive and resets state back to Available.
     let cancelled = mgr.cancel_download(Some(cache_dir.path())).await;
@@ -630,6 +739,7 @@ async fn corrupt_sha256_errors_and_cleans_up() {
                     "platforms": {
                         "darwin-aarch64-unsigned": {
                             "url": format!("{b}/download/antigravity-hub_0.5.0_macos-arm64-unsigned.app.tar.gz"),
+                            "signature": CORRUPT_SIG,
                             "sha256": wrong_sha,
                             "size": total_len
                         }
@@ -684,7 +794,10 @@ async fn corrupt_sha256_errors_and_cleans_up() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(verify_err, "expected ErrorStage::Verify on SHA-256 mismatch");
+    assert!(
+        verify_err,
+        "expected ErrorStage::Verify on SHA-256 mismatch"
+    );
     assert!(
         !cache_dir
             .path()
@@ -706,6 +819,7 @@ async fn resolves_api_digest_and_html_release_notes_via_kit_updater() {
     let (base, server1) = spawn_mock_server(Arc::new(move |path, _| {
         let b = bh.lock().unwrap().clone();
         match path {
+            "/pkg.tar.gz.sig" => MockResp::text(200, API_SIG),
             "/api/releases?per_page=15" => MockResp::json(
                 200,
                 serde_json::json!([
@@ -779,6 +893,7 @@ async fn resolves_api_digest_and_html_release_notes_via_kit_updater() {
                 200,
                 "<a href=\"/Hxgh/antigravity-hub/releases/download/v0.3.0/antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\">dl</a>",
             ),
+            "/releases/download/v0.3.0/antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz.sig" => MockResp::text(200, HTML_SIG),
             "/releases/download/v0.3.0/SHA256SUMS.txt" => MockResp::text(
                 200,
                 format!("{sha}  antigravity-hub_0.3.0_macos-arm64-unsigned.app.tar.gz\n"),
@@ -815,4 +930,87 @@ async fn resolves_api_digest_and_html_release_notes_via_kit_updater() {
         other => panic!("expected Available via HTML fallback with notes, got {other:?}"),
     }
     server2.abort();
+}
+
+#[tokio::test]
+async fn restart_required_is_protected_and_serializes_to_panel_contract() {
+    let mgr = ManagerState::default();
+    let state = UpdateState::RestartRequired {
+        version: "0.2.0".into(),
+    };
+    mgr.inner.lock().await.state = state.clone();
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        serde_json::json!({"status":"restart_required","version":"0.2.0"})
+    );
+    assert_eq!(mgr.cancel_download(None).await, state);
+    assert_eq!(
+        check_with_options(
+            &mgr,
+            &EndpointConfig::default(),
+            None,
+            false,
+            "0.1.0",
+            PlatformKind::Unsupported,
+            false,
+            sink_collector().0
+        )
+        .await,
+        state
+    );
+}
+
+#[tokio::test]
+async fn manifest_requires_minisign_even_for_a_matching_cached_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "antigravity-hub_0.2.0_x64-setup.exe";
+    let bytes = b"windows-installer";
+    std::fs::write(dir.path().join(name), bytes).unwrap();
+    for signature in [
+        None,
+        Some("!".to_owned()),
+        Some("A".repeat(4097)),
+        Some(API_SIG.to_owned()),
+    ] {
+        let (base, server) = spawn_mock_server(Arc::new(move |path, _| {
+            if path == "/releases/latest/download/latest.json" {
+                let mut entry = serde_json::json!({
+                    "url": format!("https://github.com/Hxgh/antigravity-hub/releases/download/v0.2.0/{name}"),
+                    "sha256": sha256_hex(bytes),
+                    "size": bytes.len(),
+                });
+                if let Some(sig) = &signature {
+                    entry["signature"] = sig.clone().into();
+                }
+                return MockResp::json(200, serde_json::json!({
+                    "version": "0.2.0", "platforms": {"windows-x86_64": entry},
+                }));
+            }
+            MockResp::text(404, "missing")
+        })).await;
+        let endpoints = EndpointConfig {
+            release_base: base.clone(),
+            api_base: format!("{base}/api"),
+            allow_insecure_localhost: true,
+        };
+        let state = check_with_options(
+            &ManagerState::default(),
+            &endpoints,
+            Some(dir.path()),
+            false,
+            "0.1.0",
+            PlatformKind::WindowsX86_64,
+            false,
+            sink_collector().0,
+        )
+        .await;
+        server.abort();
+        assert!(matches!(
+            state,
+            UpdateState::Error {
+                stage: ErrorStage::Check,
+                ..
+            }
+        ));
+    }
 }

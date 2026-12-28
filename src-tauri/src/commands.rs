@@ -8,17 +8,17 @@ use crate::adapters::MAX_IMPORT_BYTES;
 use crate::http_bridge::{start_embedded_web_server, stop_embedded_web_server};
 use crate::models::{
     BatchRefreshFrame, CreatedWebDeviceResult, DedupeStrategy, ExportFormat, ExportResult,
-    ImportApplyResult, ImportPreviewResult, OfficialLoginCompleteResult,
-    OfficialLoginStartResult, ProbeJobSnapshot, ProbeResult, PublicAccount, PublicAppSettings,
-    QuotaJobScope, QuotaJobSnapshot, RtResolveResult, ShortcutCheckResult, SourceFormat,
-    StartProbeBatchResult, StartQuotaRefreshResult, T3SyncResponse, T3ToggleResponse,
-    ToggleShortcutStatus, WebServerConfig, WebServerStatus,
+    ImportApplyResult, ImportPreviewResult, OfficialLoginCompleteResult, OfficialLoginStartResult,
+    ProbeJobSnapshot, ProbeResult, PublicAccount, PublicAppSettings, QuotaJobScope,
+    QuotaJobSnapshot, RtResolveResult, ShortcutCheckResult, SourceFormat, StartProbeBatchResult,
+    StartQuotaRefreshResult, T3SyncResponse, T3ToggleResponse, ToggleShortcutStatus,
+    WebServerConfig, WebServerStatus,
 };
 use crate::services::{
     AddManualAccountInput, AppService, BatchAccountActionResult, CancelOfficialLoginInput,
     CliSyncResponse, CompleteOfficialLoginInput, DashboardSnapshot, ResolveRtInput,
-    StartOfficialLoginInput, SyncDefaultsFromT3Result, SyncT3Request, UpdateAccountInput,
-    UpdateSettingsInput, T3ApplyPlan, T3ApplyResult,
+    StartOfficialLoginInput, SyncDefaultsFromT3Result, SyncT3Request, T3ApplyPlan, T3ApplyResult,
+    UpdateAccountInput, UpdateSettingsInput,
 };
 
 pub fn fallback_static_dir() -> Option<PathBuf> {
@@ -40,8 +40,7 @@ pub async fn update_settings(
     let mut public = state.update_settings(input).await?;
     let (_, raw_settings, _) = state.load_state().await?;
     let status =
-        crate::shortcuts::apply_toggle_shortcut_from_settings(&app, &state, &raw_settings)
-            .await?;
+        crate::shortcuts::apply_toggle_shortcut_from_settings(&app, &state, &raw_settings).await?;
     if status.resolved_from_shortcut.is_some() {
         let (_, latest_settings, _) = state.load_state().await?;
         public = crate::store::to_public_settings(&latest_settings);
@@ -50,11 +49,11 @@ pub async fn update_settings(
 }
 
 #[tauri::command]
-pub async fn get_toggle_shortcut_status(
-    app: AppHandle,
-) -> Result<ToggleShortcutStatus, String> {
+pub async fn get_toggle_shortcut_status(app: AppHandle) -> Result<ToggleShortcutStatus, String> {
     use tauri::Manager;
-    Ok(app.state::<crate::shortcuts::ShortcutRuntimeState>().snapshot())
+    Ok(app
+        .state::<crate::shortcuts::ShortcutRuntimeState>()
+        .snapshot())
 }
 
 #[tauri::command]
@@ -178,7 +177,12 @@ pub async fn export_pool(
     confirmed_secret_export: bool,
 ) -> Result<ExportResult, String> {
     state
-        .export_pool(account_ids, format, include_secrets, confirmed_secret_export)
+        .export_pool(
+            account_ids,
+            format,
+            include_secrets,
+            confirmed_secret_export,
+        )
         .await
 }
 
@@ -251,7 +255,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn open_release_url(url: String) -> Result<(), String> {
+pub async fn open_url(url: String) -> Result<(), String> {
     let valid = crate::update::resolve::validate_release_url(&url)?;
     open_validated_url_in_browser(&valid)
 }
@@ -321,7 +325,9 @@ pub async fn refresh_batch_quota(
         state.refresh_batch_quota(account_ids, on_progress).await?
     };
     // Deliver the result on the same ordered channel as the final account update.
-    progress.send(BatchRefreshFrame::Result(result)).map_err(|e| e.to_string())
+    progress
+        .send(BatchRefreshFrame::Result(result))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -345,7 +351,9 @@ pub async fn start_probe_batch(
 }
 
 #[tauri::command]
-pub async fn get_probe_batch_status(state: State<'_, AppService>) -> Result<ProbeJobSnapshot, String> {
+pub async fn get_probe_batch_status(
+    state: State<'_, AppService>,
+) -> Result<ProbeJobSnapshot, String> {
     Ok(state.current_probe_job())
 }
 
@@ -505,19 +513,19 @@ pub async fn get_app_version() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn get_update_state(
+pub async fn update_state(
     mgr: State<'_, crate::update::ManagerState>,
 ) -> Result<crate::update::UpdateState, String> {
     Ok(mgr.snapshot().await)
 }
 
 #[tauri::command]
-pub async fn check_for_update(
+pub async fn check_update(
     app: AppHandle,
     mgr: State<'_, crate::update::ManagerState>,
     silent: Option<bool>,
 ) -> Result<crate::update::UpdateState, String> {
-    Ok(crate::update::check_for_update(&app, &mgr, silent.unwrap_or(false)).await)
+    Ok(crate::update::check_update(&app, &mgr, silent.unwrap_or(false)).await)
 }
 
 #[tauri::command]
@@ -529,14 +537,14 @@ pub async fn download_update(
 }
 
 #[tauri::command]
-pub async fn pause_update_download(
+pub async fn pause_update(
     mgr: State<'_, crate::update::ManagerState>,
 ) -> Result<crate::update::UpdateState, String> {
     Ok(mgr.pause_download().await)
 }
 
 #[tauri::command]
-pub async fn cancel_update_download(
+pub async fn cancel_update(
     app: AppHandle,
     mgr: State<'_, crate::update::ManagerState>,
 ) -> Result<crate::update::UpdateState, String> {
@@ -572,7 +580,10 @@ async fn run_on_main_window<F>(
     f: F,
 ) -> Result<crate::window_state::WindowSizeInfo, String>
 where
-    F: FnOnce(tauri::WebviewWindow, AppHandle) -> Result<crate::window_state::WindowSizeInfo, String>
+    F: FnOnce(
+            tauri::WebviewWindow,
+            AppHandle,
+        ) -> Result<crate::window_state::WindowSizeInfo, String>
         + Send
         + 'static,
 {
@@ -586,15 +597,17 @@ where
         let _ = tx.send(res);
     })
     .map_err(|e| format!("调度主线程窗口操作失败: {e}"))?;
-    rx.await
-        .map_err(|_| "主线程窗口操作已取消".to_string())?
+    rx.await.map_err(|_| "主线程窗口操作已取消".to_string())?
 }
 
 #[tauri::command]
 pub async fn get_window_size_info(
     app: AppHandle,
 ) -> Result<crate::window_state::WindowSizeInfo, String> {
-    run_on_main_window(&app, |win, _| crate::window_state::read_window_size_info(&win)).await
+    run_on_main_window(&app, |win, _| {
+        crate::window_state::read_window_size_info(&win)
+    })
+    .await
 }
 
 #[tauri::command]

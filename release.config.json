@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "slug": "antigravity-hub",
+  "minisign": "required",
+  "pubkeyPath": "src-tauri/update.key.pub",
+  "versionFiles": [
+    { "type": "json", "path": "package.json" },
+    { "type": "cargo_toml", "path": "src-tauri/Cargo.toml", "section": "package" },
+    { "type": "cargo_lock", "path": "src-tauri/Cargo.lock", "packages": ["t3-antigravity-manager"] },
+    { "type": "json", "path": "src-tauri/tauri.conf.json" }
+  ],
+  "artifacts": [
+    {
+      "pattern": "{slug}_{version}_x64-setup.exe",
+      "platformKeys": ["windows-x86_64", "windows-x86_64-nsis"],
+      "minisign": true
+    },
+    {
+      "pattern": "{slug}_{version}_x64_en-US.msi",
+      "platformKeys": ["windows-x86_64-msi"],
+      "minisign": true
+    },
+    {
+      "pattern": "{slug}_{version}_macos-arm64.app.tar.gz",
+      "platformKeys": ["darwin-aarch64"],
+      "flavorGroup": "macos", "flavor": "signed", "minisign": true
+    },
+    {
+      "pattern": "{slug}_{version}_macos-arm64.dmg",
+      "platformKeys": ["darwin-aarch64-dmg"],
+      "flavorGroup": "macos", "flavor": "signed", "minisign": true
+    },
+    {
+      "pattern": "{slug}_{version}_macos-arm64-unsigned.app.tar.gz",
+      "platformKeys": ["darwin-aarch64-unsigned"],
+      "flavorGroup": "macos", "flavor": "unsigned", "minisign": true
+    },
+    {
+      "pattern": "{slug}_{version}_macos-arm64-unsigned.dmg",
+      "platformKeys": ["darwin-aarch64-unsigned-dmg"],
+      "flavorGroup": "macos", "flavor": "unsigned", "minisign": true
+    }
+  ]
+}

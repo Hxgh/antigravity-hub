@@ -607,66 +607,26 @@ export interface OfficialLoginCompleteResult {
 
 export type UpdateErrorStage = "check" | "download" | "verify" | "install";
 
+interface UpdateRelease {
+  current: string;
+  version: string;
+  tag: string;
+  notes: string;
+  pub_date?: string | null;
+  release_url: string;
+  asset_name: string;
+}
+
 export type UpdateState =
   | { status: "idle" }
   | { status: "checking" }
-  | { status: "up_to_date"; current: string; checkedAt: number }
-  | {
-      status: "available";
-      current: string;
-      version: string;
-      tag: string;
-      notes: string;
-      publishedAt?: string | null;
-      releaseUrl: string;
-      assetName: string;
-      totalBytes: number;
-    }
-  | {
-      status: "downloading";
-      current: string;
-      version: string;
-      tag: string;
-      notes: string;
-      publishedAt?: string | null;
-      releaseUrl: string;
-      assetName: string;
-      downloadedBytes: number;
-      totalBytes: number;
-    }
-  | {
-      status: "paused";
-      current: string;
-      version: string;
-      tag: string;
-      notes: string;
-      publishedAt?: string | null;
-      releaseUrl: string;
-      assetName: string;
-      downloadedBytes: number;
-      totalBytes: number;
-    }
-  | {
-      status: "ready";
-      current: string;
-      version: string;
-      tag: string;
-      notes: string;
-      publishedAt?: string | null;
-      releaseUrl: string;
-      assetName: string;
-      totalBytes: number;
-    }
-  | {
-      status: "installing";
-      current: string;
-      version: string;
-      tag: string;
-      notes: string;
-      publishedAt?: string | null;
-      releaseUrl: string;
-      assetName: string;
-    }
+  | { status: "up_to_date"; current: string; checked_at: number }
+  | (UpdateRelease & { status: "available"; total: number })
+  | (UpdateRelease & { status: "downloading"; downloaded: number; total: number; speed_bps: number })
+  | (UpdateRelease & { status: "paused"; downloaded: number; total: number })
+  | (UpdateRelease & { status: "ready"; total: number })
+  | (UpdateRelease & { status: "installing" })
+  | { status: "restart_required"; version: string }
   | {
       status: "error";
       current: string;
@@ -675,10 +635,11 @@ export type UpdateState =
       version?: string | null;
       tag?: string | null;
       notes?: string | null;
-      publishedAt?: string | null;
-      releaseUrl?: string | null;
-      downloadedBytes?: number | null;
-      totalBytes?: number | null;
+      pub_date?: string | null;
+      release_url?: string | null;
+      asset_name?: string | null;
+      downloaded?: number | null;
+      total?: number | null;
     };
 
 export interface AutoStartStatus {

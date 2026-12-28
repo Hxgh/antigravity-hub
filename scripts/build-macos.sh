@@ -47,21 +47,42 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-if ! $unsigned; then
-  : "${APPLE_SIGN_ID:?Missing APPLE_SIGN_ID (or pass --unsigned for ad-hoc local signing)}"
+if [[ -n "${APPLE_SIGN_ID:-}${APPLE_CERT_P12_BASE64:-}${APPLE_CERT_PASSWORD:-}" ]]; then
+  : "${APPLE_SIGN_ID:?}" "${APPLE_CERT_P12_BASE64:?}" "${APPLE_CERT_PASSWORD:?}"
+  if $unsigned || [[ "$APPLE_SIGN_ID" == "-" ]]; then
+    echo "Apple credentials require Developer ID signing" >&2
+    exit 2
+  fi
+elif ! $unsigned; then
+  echo "Supply all three Apple signing credentials or pass --unsigned" >&2
+  exit 2
 fi
+
+notarize=false
+if [[ -n "${APPLE_ID:-}${APPLE_APP_PASSWORD:-}${APPLE_TEAM_ID:-}" ]]; then
+  : "${APPLE_ID:?}" "${APPLE_APP_PASSWORD:?}" "${APPLE_TEAM_ID:?}" "${APPLE_SIGN_ID:?}"
+  notarize=true
+fi
+
+submit_notary() {
+  xcrun notarytool submit "$1" \
+    --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
 
 export MACOSX_DEPLOYMENT_TARGET=15.0
 
 if ! $skip_install; then
-  pnpm install --frozen-lockfile
+  env -u APPLE_CERT_P12_BASE64 -u APPLE_CERT_PASSWORD -u APPLE_APP_PASSWORD pnpm install --frozen-lockfile
 fi
 
 build_cmd=(pnpm exec tauri build --target "$target" --bundles app --ci)
 if [[ "$profile" == "debug" ]]; then
   build_cmd+=(--debug)
 fi
-env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
+env -u APPLE_CERT_P12_BASE64 -u APPLE_CERT_PASSWORD -u APPLE_APP_PASSWORD -u APPLE_SIGN_ID \
+  -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_API_ISSUER -u APPLE_API_KEY -u APPLE_API_KEY_PATH \
   "${build_cmd[@]}"
 
@@ -74,17 +95,12 @@ min_os="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Conte
 if ! $unsigned; then
   codesign --force --timestamp --options runtime --sign "$APPLE_SIGN_ID" \
     --identifier dev.antigravity.hub "$app"
-  if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-    notary_zip="$(mktemp -t antigravity-hub-notary).zip"
-    trap 'rm -f "$notary_zip"' EXIT
-    ditto -c -k --sequesterRsrc --keepParent "$app" "$notary_zip"
-    xcrun notarytool submit "$notary_zip" \
-      --apple-id "$APPLE_ID" \
-      --password "$APPLE_APP_PASSWORD" \
-      --team-id "$APPLE_TEAM_ID" \
-      --wait
-    xcrun stapler staple "$app"
-    rm -f "$notary_zip"
+  if $notarize; then
+    notary_dir="$(mktemp -d)"
+    trap 'rm -rf "$notary_dir"' EXIT
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$notary_dir/app.zip"
+    submit_notary "$notary_dir/app.zip" "$app"
+    rm -rf "$notary_dir"
     trap - EXIT
   fi
 else
@@ -116,6 +132,13 @@ if $create_dmg; then
   COPYFILE_DISABLE=1 tar -C "$dmg_stage" -czf "$tar_out" "Antigravity Hub.app"
   ln -s /Applications "$dmg_stage/Applications"
   hdiutil create -volname "Antigravity Hub" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"
+  if ! $unsigned; then
+    codesign --force --timestamp --sign "$APPLE_SIGN_ID" "$dmg_out"
+    codesign --verify --strict "$dmg_out"
+    if $notarize; then
+      submit_notary "$dmg_out" "$dmg_out"
+    fi
+  fi
   rm -rf "$dmg_stage"
   trap - EXIT
   printf '%s\n' "$dmg_out" "$tar_out"

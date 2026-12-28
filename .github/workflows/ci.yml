@@ -22,12 +22,12 @@ jobs:
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false
@@ -51,6 +51,34 @@ jobs:
 
       - name: Check compliance invariants
         run: pnpm check:compliance
+
+      - name: Check out pinned tauri-kit validators
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Hxgh/tauri-kit
+          ref: 82b5a4bfa43be79dbcf8797b85fbd19f2bf57b8f
+          path: _tauri-kit
+          persist-credentials: false
+
+      - name: Validate release.config.json, kit modules and Windows icon
+        run: |
+          kit="_tauri-kit/.agents/skills/tauri-kit/scripts"
+          node "$kit/sync.mjs" check "$PWD/src-tauri/src/kit" --tracked --require-current
+          node "$kit/sync.mjs" check "$PWD/src/client/kit" --tracked --require-current
+          node "$kit/check-icon.mjs" src-tauri/icons/icon.ico
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { validateConfig } from "./_tauri-kit/.agents/skills/tauri-kit/assets/release-pack.mjs";
+            import { readVersionFromSource } from "./_tauri-kit/.agents/skills/tauri-kit/assets/release-meta.mjs";
+            import { parseMinisignPubkey } from "./_tauri-kit/.agents/skills/tauri-kit/assets/release-verify.mjs";
+            const config = JSON.parse(readFileSync("release.config.json", "utf8"));
+            const versions = config.versionFiles.map(spec => readVersionFromSource(".", spec));
+            if (versions.length !== 4 || new Set(versions).size !== 1 || config.minisign !== "required")
+              throw Error("Invalid release version or signing policy");
+            validateConfig(config, versions[0]);
+            parseMinisignPubkey(readFileSync(config.pubkeyPath, "utf8"));
+            console.log("Verified release version:", versions[0]);
+          '
 
       - name: Check TypeScript
         run: pnpm typecheck
@@ -86,12 +114,12 @@ jobs:
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
       - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false

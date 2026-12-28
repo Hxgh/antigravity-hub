@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useCallback } from "react";
+import { formatVersionTransition, renderReleaseNotes } from "../kit/panel";
 import { Download, ExternalLink, Loader2, Pause, Play, RefreshCw, RotateCw, X } from "lucide-react";
 import type { UpdateState } from "@shared/types";
 import { interpolate, useI18n } from "../lib/i18n";
@@ -29,83 +30,6 @@ interface UpdateDialogProps {
   onClose: () => void;
 }
 
-function renderInlineCode(text: string): ReactNode[] {
-  const parts = text.split(/(`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-      return (
-        <code
-          key={idx}
-          className="rounded border border-border/70 bg-soft px-1 py-0.5 font-mono text-[11px] text-foreground"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
-}
-
-export function ReleaseNotesBody({ notes }: { notes?: string | null }) {
-  const { t } = useI18n();
-  const clean = (notes ?? "").trim();
-  if (!clean) {
-    return <p className="text-xs text-muted-foreground">{t.modals.updateEmptyNotes}</p>;
-  }
-
-  const blocks: ReactNode[] = [];
-  let listItems: string[] = [];
-  const flushList = (keyPrefix: number) => {
-    if (listItems.length === 0) return;
-    const captured = listItems;
-    listItems = [];
-    blocks.push(
-      <ul key={`ul-${keyPrefix}`} className="list-disc space-y-1 pl-4 text-xs text-foreground/90">
-        {captured.map((item, idx) => (
-          <li key={idx} className="leading-relaxed">
-            {renderInlineCode(item)}
-          </li>
-        ))}
-      </ul>
-    );
-  };
-
-  clean.split("\n").forEach((rawLine, lineIdx) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) {
-      flushList(lineIdx);
-      return;
-    }
-    const heading = trimmed.match(/^#{1,4}\s+(.+)$/);
-    if (heading?.[1]) {
-      flushList(lineIdx);
-      blocks.push(
-        <div
-          key={`h-${lineIdx}`}
-          className="pt-1.5 text-xs font-semibold tracking-tight text-foreground first:pt-0"
-        >
-          {heading[1]}
-        </div>
-      );
-      return;
-    }
-    const bullet = trimmed.match(/^[-*]\s+(.+)$/);
-    if (bullet?.[1]) {
-      listItems.push(bullet[1]);
-      return;
-    }
-    flushList(lineIdx);
-    blocks.push(
-      <p key={`p-${lineIdx}`} className="text-xs leading-relaxed text-foreground/90">
-        {renderInlineCode(trimmed)}
-      </p>
-    );
-  });
-  flushList(9999);
-
-  return <div className="space-y-2">{blocks}</div>;
-}
-
 export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
   const { t } = useI18n();
   const u = state;
@@ -115,11 +39,15 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
   const currentVersion =
     "current" in u && u.current ? u.current : undefined;
   const publishedDate =
-    "publishedAt" in u ? formatUpdateDate(u.publishedAt) : "";
+    "pub_date" in u ? formatUpdateDate(u.pub_date) : "";
   const releaseUrl =
-    "releaseUrl" in u ? u.releaseUrl : undefined;
+    "release_url" in u ? u.release_url : undefined;
   const notes =
     "notes" in u ? u.notes : undefined;
+
+  const notesRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) renderReleaseNotes(node, notes, t.modals.updateEmptyNotes);
+  }, [notes, t.modals.updateEmptyNotes]);
 
   let title = t.modals.settingsNavAbout;
   if (u.status === "available") {
@@ -132,21 +60,17 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
     title = interpolate(t.modals.updateReadyTitle, { version: u.version });
   } else if (u.status === "installing") {
     title = interpolate(t.modals.updateInstallingTitle, { version: u.version });
+  } else if (u.status === "restart_required") {
+    title = t.modals.updateRestartRequired;
   } else if (u.status === "error") {
     title = t.modals.updateErrorTitle;
   } else if (u.status === "checking") {
     title = t.modals.updateChecking;
   }
 
-  const totalBytes =
-    "totalBytes" in u && typeof u.totalBytes === "number" ? u.totalBytes : undefined;
-  const downloadedBytes =
-    "downloadedBytes" in u && typeof u.downloadedBytes === "number"
-      ? u.downloadedBytes
-      : undefined;
   const pct = getUpdatePercent(u);
-  const totalSizeStr = formatUpdateBytes(totalBytes);
-  const downloadedStr = formatUpdateBytes(downloadedBytes);
+  const totalSizeStr = formatUpdateBytes("total" in u ? u.total : null);
+  const downloadedStr = formatUpdateBytes("downloaded" in u ? u.downloaded : null);
 
   return (
     <Dialog
@@ -155,16 +79,13 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
         if (!open && u.status !== "installing") onClose();
       }}
     >
-      <DialogContent className="w-[min(520px,calc(100vw-2rem))] max-w-none overflow-hidden">
+      <DialogContent busy={u.status === "installing"} className="w-[min(500px,calc(100vw-32px))] max-w-none overflow-hidden">
         <DialogHeader className="bg-card px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 pr-6">
             <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
             {currentVersion && targetVersion && (
               <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-                {interpolate(t.modals.updateCurrentToTarget, {
-                  current: currentVersion,
-                  version: targetVersion,
-                })}
+                {formatVersionTransition(currentVersion, targetVersion)}
               </Badge>
             )}
           </div>
@@ -179,7 +100,10 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
           )}
         </DialogHeader>
 
-        <div className="space-y-3 px-5 py-4">
+        <div className="min-h-0 space-y-3 overflow-y-auto px-5 py-4">
+          {u.status === "restart_required" && (
+            <Notice variant="info" className="text-xs">{t.modals.updateRestartHint}</Notice>
+          )}
           {u.status === "error" && (
             <Notice role="alert" variant="error" className="wrap-anywhere text-xs">
               {u.message}
@@ -193,16 +117,26 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
                   {downloadedStr || "0 KB"}
                   {totalSizeStr ? ` / ${totalSizeStr}` : ""}
                 </span>
-                {u.totalBytes > 0 && (
+                {u.status === "downloading" && u.speed_bps > 0 && (
+                  <span className="font-mono tabular-nums">{formatUpdateBytes(u.speed_bps)}/s</span>
+                )}
+                {pct !== null && (
                   <span className="font-mono font-medium tabular-nums text-foreground">
                     {pct}%
                   </span>
                 )}
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-track">
+              <div
+                role="progressbar"
+                aria-label={title}
+                aria-valuenow={pct ?? undefined}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-track"
+              >
                 <div
-                  className="h-full rounded-full bg-foreground transition-[width] duration-150 ease-out"
-                  style={{ width: `${Math.max(4, pct)}%` }}
+                  className={`h-full rounded-full bg-foreground ${pct === null
+                    ? `ah-update-slider ${u.status === "downloading" ? "is-moving" : ""}`
+                    : "transition-[width] duration-150 ease-out"}`}
+                  style={pct === null ? undefined : { width: `${pct}%` }}
                 />
               </div>
             </div>
@@ -219,7 +153,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
 
           {(notes !== undefined || u.status === "available" || u.status === "ready") && (
             <div className="max-h-64 overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface-subtle/70 p-3.5">
-              <ReleaseNotesBody notes={notes} />
+              <div ref={notesRef} className="space-y-2 text-xs leading-relaxed wrap-anywhere [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-4 [&_code]:font-mono" />
             </div>
           )}
         </div>
@@ -304,15 +238,8 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
 
             {u.status === "ready" && (
               <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5"
-                  onClick={() => void cancelUpdateDownload()}
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>{t.modals.updateCancelDownload}</span>
+                <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                  {t.modals.updateLater}
                 </Button>
                 <Button
                   type="button"
@@ -360,7 +287,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
               </>
             )}
 
-            {(u.status === "idle" || u.status === "checking" || u.status === "up_to_date") && (
+            {(u.status === "idle" || u.status === "checking" || u.status === "up_to_date" || u.status === "restart_required") && (
               <Button type="button" variant="outline" size="sm" onClick={onClose}>
                 {t.close}
               </Button>

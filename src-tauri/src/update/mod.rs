@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::kit::update_verify::{self, VerifySpec};
+use minisign_verify::PublicKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{watch, Mutex};
 
 use resolve::{
@@ -17,8 +18,7 @@ use resolve::{
     resolve_candidate, EndpointConfig, ASSET_PREFIX,
 };
 
-pub const UPDATE_STATE_EVENT: &str = "update-state";
-const HASH_CHUNK_BYTES: usize = 64 * 1024;
+pub const UPDATE_STATE_EVENT: &str = "kit-update-state";
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,12 +41,13 @@ pub struct UpdateCandidate {
     pub version: String,
     pub tag: String,
     pub notes: String,
-    pub published_at: Option<String>,
+    pub pub_date: Option<String>,
     pub release_url: String,
     pub asset_name: String,
     pub download_url: String,
     pub sha256: String,
-    pub total_bytes: u64,
+    pub signature: String,
+    pub total: u64,
     pub kind: BundleKind,
 }
 
@@ -71,68 +72,65 @@ pub enum ErrorStage {
 pub enum UpdateState {
     Idle,
     Checking,
-    #[serde(rename_all = "camelCase")]
     UpToDate {
         current: String,
         checked_at: u64,
     },
-    #[serde(rename_all = "camelCase")]
     Available {
         current: String,
         version: String,
         tag: String,
         notes: String,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: String,
         asset_name: String,
-        total_bytes: u64,
+        total: u64,
     },
-    #[serde(rename_all = "camelCase")]
     Downloading {
         current: String,
         version: String,
         tag: String,
         notes: String,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: String,
         asset_name: String,
-        downloaded_bytes: u64,
-        total_bytes: u64,
+        downloaded: u64,
+        total: u64,
+        speed_bps: u64,
     },
-    #[serde(rename_all = "camelCase")]
     Paused {
         current: String,
         version: String,
         tag: String,
         notes: String,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: String,
         asset_name: String,
-        downloaded_bytes: u64,
-        total_bytes: u64,
+        downloaded: u64,
+        total: u64,
     },
-    #[serde(rename_all = "camelCase")]
     Ready {
         current: String,
         version: String,
         tag: String,
         notes: String,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: String,
         asset_name: String,
-        total_bytes: u64,
+        total: u64,
     },
-    #[serde(rename_all = "camelCase")]
     Installing {
         current: String,
         version: String,
         tag: String,
         notes: String,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: String,
         asset_name: String,
     },
-    #[serde(rename_all = "camelCase")]
+    RestartRequired {
+        version: String,
+    },
     Error {
         current: String,
         stage: ErrorStage,
@@ -140,10 +138,11 @@ pub enum UpdateState {
         version: Option<String>,
         tag: Option<String>,
         notes: Option<String>,
-        published_at: Option<String>,
+        pub_date: Option<String>,
         release_url: Option<String>,
-        downloaded_bytes: Option<u64>,
-        total_bytes: Option<u64>,
+        asset_name: Option<String>,
+        downloaded: Option<u64>,
+        total: Option<u64>,
     },
 }
 
@@ -237,51 +236,52 @@ fn available_state(c: &UpdateCandidate) -> UpdateState {
         version: c.version.clone(),
         tag: c.tag.clone(),
         notes: c.notes.clone(),
-        published_at: c.published_at.clone(),
+        pub_date: c.pub_date.clone(),
         release_url: c.release_url.clone(),
         asset_name: c.asset_name.clone(),
-        total_bytes: c.total_bytes,
+        total: c.total,
     }
 }
 
-fn downloading_state(c: &UpdateCandidate, downloaded_bytes: u64, total_bytes: u64) -> UpdateState {
+fn downloading_state(c: &UpdateCandidate, downloaded: u64, speed_bps: u64) -> UpdateState {
     UpdateState::Downloading {
         current: current_version_str().to_owned(),
         version: c.version.clone(),
         tag: c.tag.clone(),
         notes: c.notes.clone(),
-        published_at: c.published_at.clone(),
+        pub_date: c.pub_date.clone(),
         release_url: c.release_url.clone(),
         asset_name: c.asset_name.clone(),
-        downloaded_bytes,
-        total_bytes,
+        downloaded,
+        total: c.total,
+        speed_bps,
     }
 }
 
-fn paused_state(c: &UpdateCandidate, downloaded_bytes: u64, total_bytes: u64) -> UpdateState {
+fn paused_state(c: &UpdateCandidate, downloaded: u64, total: u64) -> UpdateState {
     UpdateState::Paused {
         current: current_version_str().to_owned(),
         version: c.version.clone(),
         tag: c.tag.clone(),
         notes: c.notes.clone(),
-        published_at: c.published_at.clone(),
+        pub_date: c.pub_date.clone(),
         release_url: c.release_url.clone(),
         asset_name: c.asset_name.clone(),
-        downloaded_bytes,
-        total_bytes,
+        downloaded,
+        total,
     }
 }
 
-fn ready_state(c: &UpdateCandidate, total_bytes: u64) -> UpdateState {
+fn ready_state(c: &UpdateCandidate, total: u64) -> UpdateState {
     UpdateState::Ready {
         current: current_version_str().to_owned(),
         version: c.version.clone(),
         tag: c.tag.clone(),
         notes: c.notes.clone(),
-        published_at: c.published_at.clone(),
+        pub_date: c.pub_date.clone(),
         release_url: c.release_url.clone(),
         asset_name: c.asset_name.clone(),
-        total_bytes,
+        total,
     }
 }
 
@@ -291,7 +291,7 @@ fn installing_state(c: &UpdateCandidate) -> UpdateState {
         version: c.version.clone(),
         tag: c.tag.clone(),
         notes: c.notes.clone(),
-        published_at: c.published_at.clone(),
+        pub_date: c.pub_date.clone(),
         release_url: c.release_url.clone(),
         asset_name: c.asset_name.clone(),
     }
@@ -301,7 +301,7 @@ fn candidate_error_state(
     stage: ErrorStage,
     message: String,
     c: Option<&UpdateCandidate>,
-    downloaded_bytes: Option<u64>,
+    downloaded: Option<u64>,
 ) -> UpdateState {
     UpdateState::Error {
         current: current_version_str().to_owned(),
@@ -310,41 +310,48 @@ fn candidate_error_state(
         version: c.map(|v| v.version.clone()),
         tag: c.map(|v| v.tag.clone()),
         notes: c.map(|v| v.notes.clone()),
-        published_at: c.and_then(|v| v.published_at.clone()),
+        pub_date: c.and_then(|v| v.pub_date.clone()),
+        asset_name: c.map(|v| v.asset_name.clone()),
         release_url: c.map(|v| v.release_url.clone()),
-        downloaded_bytes,
-        total_bytes: c.map(|v| v.total_bytes),
+        downloaded,
+        total: c.map(|v| v.total),
     }
 }
 
-pub async fn file_sha256(path: &Path) -> Result<(String, u64), String> {
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| format!("打开更新文件失败: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; HASH_CHUNK_BYTES];
-    let mut total: u64 = 0;
+fn update_public_key() -> &'static PublicKey {
+    static KEY: std::sync::OnceLock<PublicKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        #[cfg(not(test))]
+        let raw = include_str!("../../update.key.pub");
+        #[cfg(test)]
+        let raw = tests::FIXTURE_KEY;
+        update_verify::decode_minisign_pubkey(raw).expect("valid embedded update public key")
+    })
+}
 
-    loop {
-        let n = file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("读取更新文件计算校验和失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-
-    Ok((hex::encode(hasher.finalize()), total))
+async fn verify_artifact(path: &Path, candidate: &UpdateCandidate) -> Result<u64, String> {
+    let path = path.to_owned();
+    let c = candidate.clone();
+    tokio::task::spawn_blocking(move || {
+        update_verify::verify_file_sync(
+            &path,
+            VerifySpec {
+                expected_sha256: &c.sha256,
+                expected_size: (c.total > 0).then_some(c.total),
+                pubkey: Some(update_public_key()),
+                signature: Some(&c.signature),
+                expected_version: &c.version,
+                expected_asset_name: &c.asset_name,
+            },
+        )
+        .map_err(update_verify::VerifyErr::into_message)
+    })
+    .await
+    .map_err(|e| format!("更新包校验任务失败: {e}"))?
 }
 
 fn extract_asset_version(file_name: &str) -> Option<semver::Version> {
-    let stripped = file_name
-        .strip_prefix(ASSET_PREFIX)?
-        .split('_')
-        .next()?;
+    let stripped = file_name.strip_prefix(ASSET_PREFIX)?.split('_').next()?;
     parse_semver(stripped).ok()
 }
 
@@ -366,9 +373,7 @@ pub fn cleanup_stale_cache_in_dir(dir: &Path, current: &semver::Version) {
             continue;
         }
         if name.ends_with(".part") || name.ends_with(".part.meta") {
-            let base = name
-                .trim_end_matches(".meta")
-                .trim_end_matches(".part");
+            let base = name.trim_end_matches(".meta").trim_end_matches(".part");
             if let Some(ver) = extract_asset_version(base) {
                 if ver <= *current {
                     let _ = std::fs::remove_file(&path);
@@ -394,7 +399,8 @@ pub fn spawn_startup_cache_cleanup<R: tauri::Runtime>(app: AppHandle<R>) {
         let Ok(dir) = updates_dir(&app) else {
             return;
         };
-        let _ = tokio::task::spawn_blocking(move || cleanup_stale_cache_in_dir(&dir, &current)).await;
+        let _ =
+            tokio::task::spawn_blocking(move || cleanup_stale_cache_in_dir(&dir, &current)).await;
     });
 }
 
@@ -415,8 +421,17 @@ impl ManagerState {
     }
 
     pub async fn cancel_download(&self, cache_dir: Option<&Path>) -> UpdateState {
+        let _op = self.op_lock.lock().await;
         let (candidate, was_downloading) = {
             let mut guard = self.inner.lock().await;
+            if matches!(
+                guard.state,
+                UpdateState::Installing { .. }
+                    | UpdateState::RestartRequired { .. }
+                    | UpdateState::Checking
+            ) {
+                return guard.state.clone();
+            }
             let was_downloading = matches!(guard.state, UpdateState::Downloading { .. });
             guard.stop_mode = Some(StopMode::Cancel);
             if let Some(tx) = guard.cancel_tx.take() {
@@ -455,7 +470,7 @@ pub fn tauri_state_sink<R: tauri::Runtime>(app: &AppHandle<R>) -> StateSink {
     })
 }
 
-pub async fn check_for_update<R: tauri::Runtime>(
+pub async fn check_update<R: tauri::Runtime>(
     app: &AppHandle<R>,
     mgr: &ManagerState,
     silent: bool,
@@ -502,12 +517,16 @@ pub async fn check_with_options(
     mac_signed: bool,
     sink: StateSink,
 ) -> UpdateState {
+    let Ok(_op) = mgr.op_lock.try_lock() else {
+        return mgr.snapshot().await;
+    };
     {
         let mut guard = mgr.inner.lock().await;
         match &guard.state {
             UpdateState::Checking
             | UpdateState::Downloading { .. }
             | UpdateState::Paused { .. }
+            | UpdateState::RestartRequired { .. }
             | UpdateState::Installing { .. }
             | UpdateState::Ready { .. } => return guard.state.clone(),
             _ => {}
@@ -515,20 +534,6 @@ pub async fn check_with_options(
         if !silent {
             guard.state = UpdateState::Checking;
             sink(&guard.state);
-        }
-    }
-
-    let _op = mgr.op_lock.lock().await;
-    {
-        let guard = mgr.inner.lock().await;
-        if matches!(
-            guard.state,
-            UpdateState::Downloading { .. }
-                | UpdateState::Paused { .. }
-                | UpdateState::Ready { .. }
-                | UpdateState::Installing { .. }
-        ) {
-            return guard.state.clone();
         }
     }
 
@@ -580,8 +585,8 @@ pub async fn check_with_options(
 
     if let Some(dir) = cache_dir {
         let cached_path = dir.join(&candidate.asset_name);
-        if let Ok((actual_hash, actual_size)) = file_sha256(&cached_path).await {
-            if actual_hash == candidate.sha256 {
+        if cached_path.is_file() {
+            if let Ok(actual_size) = verify_artifact(&cached_path, &candidate).await {
                 let ready = ready_state(&candidate, actual_size);
                 let mut guard = mgr.inner.lock().await;
                 guard.candidate = Some(candidate.clone());
@@ -594,6 +599,7 @@ pub async fn check_with_options(
                 sink(&ready);
                 return ready;
             }
+            let _ = tokio::fs::remove_file(cached_path).await;
         }
     }
 
@@ -619,6 +625,8 @@ async fn set_check_error_with_sink(
         }
         return guard.state.clone();
     }
+    guard.cached = None;
+    guard.candidate = None;
     let state = candidate_error_state(ErrorStage::Check, message, None, None);
     guard.state = state.clone();
     sink(&state);
@@ -639,11 +647,13 @@ pub async fn start_download_with_sink(
     dir: PathBuf,
     sink: StateSink,
 ) -> Result<UpdateState, String> {
+    let _op = mgr.op_lock.lock().await;
     let (candidate, cancel_rx, initial_downloaded, download_gen) = {
         let mut guard = mgr.inner.lock().await;
         match &guard.state {
             UpdateState::Downloading { .. }
             | UpdateState::Ready { .. }
+            | UpdateState::RestartRequired { .. }
             | UpdateState::Installing { .. }
             | UpdateState::Checking => return Ok(guard.state.clone()),
             _ => {}
@@ -673,7 +683,7 @@ pub async fn start_download_with_sink(
         guard.cancel_tx = Some(tx);
         guard.stop_mode = None;
         guard.cached = None;
-        let state = downloading_state(&candidate, initial_len, candidate.total_bytes);
+        let state = downloading_state(&candidate, initial_len, 0);
         guard.state = state;
         sink(&guard.state);
 
@@ -733,7 +743,16 @@ async fn run_download_worker(
     let client = match build_http_client(&endpoints) {
         Ok(c) => c,
         Err(msg) => {
-            finish_download_error(&sink, &mgr, my_gen, ErrorStage::Download, msg, &candidate, existing_len).await;
+            finish_download_error(
+                &sink,
+                &mgr,
+                my_gen,
+                ErrorStage::Download,
+                msg,
+                &candidate,
+                existing_len,
+            )
+            .await;
             return;
         }
     };
@@ -805,17 +824,19 @@ async fn run_download_worker(
         .map(str::to_string);
 
     let is_partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
-    let mut downloaded_bytes = if is_partial { existing_len } else { 0 };
-    if is_partial {
-        if let Some(total) = parse_content_range_total(
-            resp.headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok()),
-        ) {
-            candidate.total_bytes = total;
+    let mut downloaded = if is_partial { existing_len } else { 0 };
+    // A response may fill in an unknown size, never override a release declaration.
+    if candidate.total == 0 {
+        candidate.total = if is_partial {
+            parse_content_range_total(
+                resp.headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok()),
+            )
+        } else {
+            resp.content_length()
         }
-    } else if let Some(len) = resp.content_length() {
-        candidate.total_bytes = len;
+        .unwrap_or(0);
     }
 
     save_part_meta(
@@ -843,7 +864,7 @@ async fn run_download_worker(
                 ErrorStage::Download,
                 format!("打开下载缓存文件失败: {e}"),
                 &candidate,
-                downloaded_bytes,
+                downloaded,
             )
             .await;
             return;
@@ -856,12 +877,14 @@ async fn run_download_worker(
             return;
         }
         guard.candidate = Some(candidate.clone());
-        let st = downloading_state(&candidate, downloaded_bytes, candidate.total_bytes);
+        let st = downloading_state(&candidate, downloaded, 0);
         guard.state = st.clone();
         sink(&st);
     }
 
-    let mut last_emit = Instant::now();
+    let started = Instant::now();
+    let initial_bytes = downloaded;
+    let mut last_emit = started;
 
     loop {
         tokio::select! {
@@ -869,13 +892,20 @@ async fn run_download_worker(
                 if changed.is_ok() && *cancel_rx.borrow() {
                     let _ = file.flush().await;
                     drop(file);
-                    handle_download_stopped(&sink, &mgr, my_gen, &dir, &candidate, downloaded_bytes).await;
+                    handle_download_stopped(&sink, &mgr, my_gen, &dir, &candidate, downloaded).await;
                     return;
                 }
             }
             next_chunk = resp.chunk() => {
                 match next_chunk {
                     Ok(Some(chunk)) => {
+                        if candidate.total > 0 && downloaded.saturating_add(chunk.len() as u64) > candidate.total {
+                            drop(file);
+                            remove_asset_files(&dir, &candidate.asset_name);
+                            finish_download_error(&sink, &mgr, my_gen, ErrorStage::Verify,
+                                "更新包超过声明大小".into(), &candidate, 0).await;
+                            return;
+                        }
                         if let Err(e) = file.write_all(&chunk).await {
                             finish_download_error(
                                 &sink,
@@ -884,11 +914,11 @@ async fn run_download_worker(
                                 ErrorStage::Download,
                                 format!("写入更新包缓存失败: {e}"),
                                 &candidate,
-                                downloaded_bytes,
+                                downloaded,
                             ).await;
                             return;
                         }
-                        downloaded_bytes += chunk.len() as u64;
+                        downloaded += chunk.len() as u64;
                         if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
                             last_emit = Instant::now();
                             let mut guard = mgr.inner.lock().await;
@@ -896,7 +926,8 @@ async fn run_download_worker(
                                 return;
                             }
                             if matches!(guard.state, UpdateState::Downloading { .. }) {
-                                let st = downloading_state(&candidate, downloaded_bytes, candidate.total_bytes);
+                                let speed_bps = ((downloaded - initial_bytes) as f64 / started.elapsed().as_secs_f64()) as u64;
+                                let st = downloading_state(&candidate, downloaded, speed_bps);
                                 guard.state = st.clone();
                                 sink(&st);
                             }
@@ -911,7 +942,7 @@ async fn run_download_worker(
                             ErrorStage::Download,
                             format!("下载更新流中断: {e}"),
                             &candidate,
-                            downloaded_bytes,
+                            downloaded,
                         ).await;
                         return;
                     }
@@ -929,7 +960,7 @@ async fn run_download_worker(
             ErrorStage::Download,
             format!("刷新更新包缓存失败: {e}"),
             &candidate,
-            downloaded_bytes,
+            downloaded,
         )
         .await;
         return;
@@ -938,38 +969,24 @@ async fn run_download_worker(
 
     // Check if stop was requested right around EOF before finalizing.
     if *cancel_rx.borrow() {
-        handle_download_stopped(&sink, &mgr, my_gen, &dir, &candidate, downloaded_bytes).await;
+        handle_download_stopped(&sink, &mgr, my_gen, &dir, &candidate, downloaded).await;
         return;
     }
 
-    let (actual_hash, actual_size) = match file_sha256(&part_path).await {
+    let actual_size = match verify_artifact(&part_path, &candidate).await {
         Ok(res) => res,
         Err(msg) => {
             remove_asset_files(&dir, &candidate.asset_name);
-            finish_download_error(&sink, &mgr, my_gen, ErrorStage::Verify, msg, &candidate, 0).await;
+            finish_download_error(&sink, &mgr, my_gen, ErrorStage::Verify, msg, &candidate, 0)
+                .await;
             return;
         }
     };
 
-    if actual_hash != candidate.sha256 {
-        remove_asset_files(&dir, &candidate.asset_name);
-        finish_download_error(
-            &sink,
-            &mgr,
-            my_gen,
-            ErrorStage::Verify,
-            format!(
-                "安装包 SHA-256 校验失败（预期 {}...，实际 {}...），已清理损坏文件",
-                &candidate.sha256[..8.min(candidate.sha256.len())],
-                &actual_hash[..8.min(actual_hash.len())]
-            ),
-            &candidate,
-            0,
-        )
-        .await;
+    if *cancel_rx.borrow() {
+        handle_download_stopped(&sink, &mgr, my_gen, &dir, &candidate, downloaded).await;
         return;
     }
-
     if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
         finish_download_error(
             &sink,
@@ -985,7 +1002,7 @@ async fn run_download_worker(
     }
     let _ = tokio::fs::remove_file(&meta_path).await;
 
-    candidate.total_bytes = actual_size;
+    candidate.total = actual_size;
     let ready = ready_state(&candidate, actual_size);
     let mut guard = mgr.inner.lock().await;
     if guard.download_gen != my_gen {
@@ -1009,7 +1026,7 @@ async fn handle_download_stopped(
     my_gen: u64,
     dir: &Path,
     candidate: &UpdateCandidate,
-    downloaded_bytes: u64,
+    downloaded: u64,
 ) {
     let mode = {
         let mut guard = mgr.inner.lock().await;
@@ -1026,7 +1043,7 @@ async fn handle_download_stopped(
             if guard.download_gen != my_gen {
                 return;
             }
-            let st = paused_state(candidate, downloaded_bytes, candidate.total_bytes);
+            let st = paused_state(candidate, downloaded, candidate.total);
             guard.state = st.clone();
             sink(&st);
         }
@@ -1051,7 +1068,7 @@ async fn finish_download_error(
     stage: ErrorStage,
     message: String,
     candidate: &UpdateCandidate,
-    downloaded_bytes: u64,
+    downloaded: u64,
 ) {
     let mut guard = mgr.inner.lock().await;
     if guard.download_gen != my_gen {
@@ -1059,7 +1076,7 @@ async fn finish_download_error(
     }
     guard.cancel_tx = None;
     guard.stop_mode = None;
-    let st = candidate_error_state(stage, message, Some(candidate), Some(downloaded_bytes));
+    let st = candidate_error_state(stage, message, Some(candidate), Some(downloaded));
     guard.state = st.clone();
     sink(&st);
 }
@@ -1072,7 +1089,10 @@ pub async fn install_ready_update<R: tauri::Runtime>(
 
     let cached = {
         let mut guard = mgr.inner.lock().await;
-        if matches!(guard.state, UpdateState::Installing { .. }) {
+        if matches!(
+            guard.state,
+            UpdateState::Installing { .. } | UpdateState::RestartRequired { .. }
+        ) {
             return Ok(guard.state.clone());
         }
         let Some(cached) = guard.cached.clone() else {
@@ -1084,24 +1104,10 @@ pub async fn install_ready_update<R: tauri::Runtime>(
         cached
     };
 
-    let (actual_hash, _) = match file_sha256(&cached.path).await {
-        Ok(res) => res,
-        Err(msg) => {
-            return set_install_error(app, mgr, ErrorStage::Verify, msg, &cached.candidate).await;
-        }
-    };
-    if actual_hash != cached.candidate.sha256 {
-        if let Ok(dir) = updates_dir(app) {
-            remove_asset_files(&dir, &cached.candidate.asset_name);
-        }
-        return set_install_error(
-            app,
-            mgr,
-            ErrorStage::Verify,
-            "安装前 SHA-256 校验失败，请重新下载更新".to_string(),
-            &cached.candidate,
-        )
-        .await;
+    if let Err(msg) = verify_artifact(&cached.path, &cached.candidate).await {
+        let _ = tokio::fs::remove_file(&cached.path).await;
+        mgr.inner.lock().await.cached = None;
+        return set_install_error(app, mgr, ErrorStage::Verify, msg, &cached.candidate).await;
     }
 
     let dir = match updates_dir(app) {
@@ -1113,13 +1119,14 @@ pub async fn install_ready_update<R: tauri::Runtime>(
 
     let candidate_clone = cached.candidate.clone();
     let archive_path = cached.path.clone();
-    let prep_result = tokio::task::spawn_blocking(move || -> Result<install::PreparedInstall, String> {
-        let target_app = install::current_install_target()?;
-        install::prepare_staged_bundle(&archive_path, &candidate_clone, &dir, &target_app)
-    })
-    .await
-    .map_err(|e| format!("安装准备任务异常: {e}"))
-    .and_then(|r| r);
+    let prep_result =
+        tokio::task::spawn_blocking(move || -> Result<install::PreparedInstall, String> {
+            let target_app = install::current_install_target()?;
+            install::prepare_staged_bundle(&archive_path, &candidate_clone, &dir, &target_app)
+        })
+        .await
+        .map_err(|e| format!("安装准备任务异常: {e}"))
+        .and_then(|r| r);
 
     let prepared = match prep_result {
         Ok(p) => p,
@@ -1128,21 +1135,25 @@ pub async fn install_ready_update<R: tauri::Runtime>(
         }
     };
 
-    // Release Web server bind port (default 2520) and allow clean exit before spawning relauncher.
+    if let Err(msg) = install::spawn_swap_and_relaunch(&prepared) {
+        let _ = std::fs::remove_dir_all(&prepared.staging_root);
+        return set_install_error(app, mgr, ErrorStage::Install, msg, &cached.candidate).await;
+    }
+
+    // The helper waits for this process; keep the server alive if spawning fails.
     app.state::<crate::services::AppService>()
         .web_manager
         .stop()
         .await;
     crate::tray::mark_explicit_quit(app);
 
-    if let Err(msg) = install::spawn_swap_and_relaunch(&prepared) {
-        let _ = std::fs::remove_dir_all(&prepared.staging_root);
-        return set_install_error(app, mgr, ErrorStage::Install, msg, &cached.candidate).await;
-    }
-
-    let current = mgr.snapshot().await;
+    let next = UpdateState::RestartRequired {
+        version: cached.candidate.version,
+    };
+    mgr.inner.lock().await.state = next.clone();
+    emit_state(app, &next);
     app.exit(0);
-    Ok(current)
+    Ok(next)
 }
 
 async fn set_install_error<R: tauri::Runtime>(
@@ -1153,7 +1164,12 @@ async fn set_install_error<R: tauri::Runtime>(
     candidate: &UpdateCandidate,
 ) -> Result<UpdateState, String> {
     let mut guard = mgr.inner.lock().await;
-    let st = candidate_error_state(stage, message.clone(), Some(candidate), Some(candidate.total_bytes));
+    let st = candidate_error_state(
+        stage,
+        message.clone(),
+        Some(candidate),
+        Some(candidate.total),
+    );
     guard.state = st;
     emit_state(app, &guard.state);
     Err(message)

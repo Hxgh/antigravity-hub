@@ -9,7 +9,10 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{current_version_str, BundleKind, PlatformKind, UpdateCandidate};
-use crate::kit::updater as kit_updater;
+use crate::kit::{
+    update_verify::{self, VerifyMetaErr, MAX_SIGNATURE_BYTES},
+    updater as kit_updater,
+};
 
 pub const DEFAULT_RELEASE_BASE: &str = "https://github.com/Hxgh/antigravity-hub";
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/Hxgh/antigravity-hub";
@@ -151,12 +154,16 @@ pub fn validate_release_url(raw: &str) -> Result<String, String> {
     let Some(host) = parsed.host_str() else {
         return Err("更新页面链接缺少主机名".to_string());
     };
-    if !host.eq_ignore_ascii_case("github.com") {
+    if !host.eq_ignore_ascii_case("github.com")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
         return Err("仅允许打开 github.com 的发布页面".to_string());
     }
     let path = parsed.path().to_ascii_lowercase();
     let expected_prefix = format!("/{}/releases", REPO_SLUG.to_ascii_lowercase());
-    if !path.starts_with(&expected_prefix) {
+    if path != expected_prefix && !path.starts_with(&format!("{expected_prefix}/")) {
         return Err("仅允许打开官方仓库 Releases 页面".to_string());
     }
     Ok(parsed.into())
@@ -174,24 +181,10 @@ pub fn is_allowed_update_url(raw: &str, allow_insecure_localhost: bool) -> bool 
         return false;
     };
     let host_lower = host.to_ascii_lowercase();
-    if allow_insecure_localhost
+    cfg!(test)
+        && allow_insecure_localhost
         && url.scheme() == "http"
         && (host_lower == "127.0.0.1" || host_lower == "localhost")
-    {
-        return true;
-    }
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    is_allowed_github_host(&host_lower)
-}
-
-fn is_allowed_github_host(host_lower: &str) -> bool {
-    host_lower == "github.com"
-        || host_lower == "api.github.com"
-        || host_lower.ends_with(".github.com")
-        || host_lower == "githubusercontent.com"
-        || host_lower.ends_with(".githubusercontent.com")
 }
 
 #[allow(deprecated)]
@@ -294,6 +287,7 @@ struct LatestManifest {
 
 #[derive(Debug, Deserialize)]
 struct LatestPlatform {
+    signature: Option<String>,
     url: String,
     sha256: String,
     #[serde(default)]
@@ -351,6 +345,7 @@ fn select_platform_entries_for(
         PlatformKind::DarwinAarch64 => select_platform_entries(mac_signed),
         PlatformKind::WindowsX86_64 => vec![
             ("windows-x86_64", BundleKind::WindowsNsis),
+            ("windows-x86_64-nsis", BundleKind::WindowsNsis),
             ("windows-x86_64-msi", BundleKind::WindowsMsi),
         ],
         PlatformKind::Unsupported => Vec::new(),
@@ -410,6 +405,57 @@ fn merge_notes_from_releases(
     (!merged.is_empty()).then_some(merged)
 }
 
+async fn read_limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len() + chunk.len() > limit {
+            return Err("更新元数据超过大小上限".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_metadata(response: reqwest::Response) -> Result<String, String> {
+    let bytes = read_limited(response, 4 * 1024 * 1024).await?;
+    String::from_utf8(bytes).map_err(|_| "更新元数据编码无效".into())
+}
+
+async fn fetch_signature(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let resp = client
+        .get(format!("{url}.sig"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("获取 Minisign 签名失败: {e}"))?;
+    String::from_utf8(read_limited(resp, MAX_SIGNATURE_BYTES).await?)
+        .map_err(|_| "Minisign 签名编码无效".to_owned())
+}
+
+pub(super) fn validate_candidate(c: UpdateCandidate) -> Result<UpdateCandidate, String> {
+    if !c.asset_name.starts_with(ASSET_PREFIX)
+        || !c
+            .asset_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    {
+        return Err("更新包文件名无效".into());
+    }
+    if c.signature.len() > MAX_SIGNATURE_BYTES {
+        return Err("Minisign 签名超过大小上限".into());
+    }
+    update_verify::verify_signature_metadata(
+        Some(super::update_public_key()),
+        Some(&c.signature),
+        &c.version,
+        &c.asset_name,
+    )
+    .map_err(|e| match e {
+        VerifyMetaErr::MissingSignature(msg) | VerifyMetaErr::InvalidSignature(msg) => msg,
+    })?;
+    Ok(c)
+}
+
 pub async fn resolve_candidate(
     client: &reqwest::Client,
     endpoints: &EndpointConfig,
@@ -425,9 +471,16 @@ pub async fn resolve_candidate(
     let release_base = endpoints.release_base.trim_end_matches('/');
     let api_base = endpoints.api_base.trim_end_matches('/');
 
+    if ![release_base, api_base]
+        .iter()
+        .all(|url| is_allowed_update_url(url, endpoints.allow_insecure_localhost))
+    {
+        return Err("更新来源不受信任".into());
+    }
+
     // Layer 1: latest.json
     let manifest_url = format!("{release_base}/releases/latest/download/latest.json");
-    match try_resolve_latest_json(
+    let result = match try_resolve_latest_json(
         client,
         &manifest_url,
         release_base,
@@ -477,7 +530,9 @@ pub async fn resolve_candidate(
                 }
             }
         }
-    }
+    }?;
+    // Validate outside the transport fallback chain: a bad signature is terminal.
+    result.map(validate_candidate).transpose()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -500,9 +555,7 @@ async fn try_resolve_latest_json(
     if !resp.status().is_success() {
         return Err(format!("latest.json 返回 HTTP {}", resp.status()));
     }
-    let manifest: LatestManifest = resp
-        .json()
-        .await
+    let manifest: LatestManifest = serde_json::from_slice(&read_limited(resp, 1024 * 1024).await?)
         .map_err(|e| format!("解析 latest.json 失败: {e}"))?;
 
     let target_ver = parse_semver(&manifest.version)?;
@@ -535,6 +588,9 @@ async fn try_resolve_latest_json(
         return Err("latest.json 中缺少匹配的当前平台安装包元数据".to_string());
     };
 
+    if entry.size == Some(0) {
+        return Err("更新包大小无效".into());
+    }
     let tag = manifest
         .tag
         .filter(|t| !t.trim().is_empty())
@@ -554,7 +610,9 @@ async fn try_resolve_latest_json(
         .await
     {
         if api_resp.status().is_success() {
-            if let Ok(releases) = api_resp.json::<Vec<GhRelease>>().await {
+            if let Ok(releases) = read_metadata(api_resp).await.and_then(|text| {
+                serde_json::from_str::<Vec<GhRelease>>(&text).map_err(|e| e.to_string())
+            }) {
                 if let Some(merged) =
                     merge_notes_from_releases(&releases, current, &target_ver, allow_prerelease)
                 {
@@ -568,12 +626,13 @@ async fn try_resolve_latest_json(
         version: target_ver.to_string(),
         tag,
         notes,
-        published_at: manifest.pub_date,
+        pub_date: manifest.pub_date,
+        signature: entry.signature.clone().unwrap_or_default(),
         release_url,
         asset_name,
         download_url: entry.url.clone(),
         sha256: entry.sha256.to_ascii_lowercase(),
-        total_bytes: entry.size.unwrap_or(0),
+        total: entry.size.unwrap_or(0),
         kind: bundle_kind,
     }))
 }
@@ -672,9 +731,7 @@ async fn try_resolve_github_api(
     if !resp.status().is_success() {
         return Err(format!("GitHub API 返回 HTTP {}", resp.status()));
     }
-    let releases: Vec<GhRelease> = resp
-        .json()
-        .await
+    let releases: Vec<GhRelease> = serde_json::from_str(&read_metadata(resp).await?)
         .map_err(|e| format!("解析 GitHub API 响应失败: {e}"))?;
 
     let mut sorted: Vec<(&GhRelease, semver::Version)> = releases
@@ -699,17 +756,14 @@ async fn try_resolve_github_api(
         if !is_allowed_update_url(&sums_asset.browser_download_url, allow_insecure_localhost) {
             return Err("SHA256SUMS.txt 下载地址不受信任".to_string());
         }
-        let sums_text = client
+        let sums_resp = client
             .get(&sums_asset.browser_download_url)
             .send()
             .await
             .map_err(|e| format!("获取 SHA256SUMS.txt 失败: {e}"))?
             .error_for_status()
-            .map_err(|e| format!("读取 SHA256SUMS.txt 状态异常: {e}"))?
-            .text()
-            .await
-            .map_err(|e| format!("读取 SHA256SUMS.txt 内容失败: {e}"))?;
-        Some(parse_sha256_sums(&sums_text))
+            .map_err(|e| format!("读取 SHA256SUMS.txt 状态异常: {e}"))?;
+        Some(parse_sha256_sums(&read_metadata(sums_resp).await?))
     } else {
         None
     };
@@ -758,12 +812,13 @@ async fn try_resolve_github_api(
         version: ver_str,
         tag: latest_rel.tag_name.clone(),
         notes,
-        published_at: latest_rel.published_at.clone(),
+        pub_date: latest_rel.published_at.clone(),
+        signature: fetch_signature(client, &asset.browser_download_url).await?,
         release_url,
         asset_name: asset.name.clone(),
         download_url: asset.browser_download_url.clone(),
         sha256,
-        total_bytes: asset.size,
+        total: asset.size,
         kind,
     }))
 }
@@ -793,8 +848,7 @@ async fn try_resolve_github_html(
     if target_ver <= *current {
         return Ok(None);
     }
-    let notes = resp
-        .text()
+    let notes = read_metadata(resp)
         .await
         .ok()
         .map(|html| kit_updater::extract_notes_from_release_html(&html))
@@ -809,16 +863,12 @@ async fn try_resolve_github_html(
     if !sums_resp.status().is_success() {
         return Err(format!("SHA256SUMS.txt 返回 HTTP {}", sums_resp.status()));
     }
-    let sums_text = sums_resp
-        .text()
-        .await
-        .map_err(|e| format!("读取 SHA256SUMS.txt 失败: {e}"))?;
-    let sums = parse_sha256_sums(&sums_text);
+    let sums = parse_sha256_sums(&read_metadata(sums_resp).await?);
 
     // Fetch expanded assets HTML fragment to verify downloadable filenames present on this release.
     let expanded_url = format!("{release_base}/releases/expanded_assets/{tag}");
     let expanded_html = match client.get(&expanded_url).send().await {
-        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        Ok(r) if r.status().is_success() => read_metadata(r).await.unwrap_or_default(),
         _ => String::new(),
     };
 
@@ -850,12 +900,13 @@ async fn try_resolve_github_html(
         version: ver_str,
         tag,
         notes,
-        published_at: None,
+        pub_date: None,
+        signature: fetch_signature(client, &download_url).await?,
         release_url,
         asset_name,
         download_url,
         sha256,
-        total_bytes: 0,
+        total: 0,
         kind,
     }))
 }

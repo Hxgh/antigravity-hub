@@ -5,8 +5,13 @@ pub mod commands;
 pub mod fs_safe;
 pub mod http_bridge;
 pub mod kit {
+    #[rustfmt::skip]
     pub mod shortcuts;
+    #[rustfmt::skip]
+    pub mod update_verify;
+    #[rustfmt::skip]
     pub mod updater;
+    #[rustfmt::skip]
     pub mod window;
 }
 #[cfg(target_os = "macos")]
@@ -278,12 +283,12 @@ pub fn run() {
             commands::resolve_toggle_shortcut,
             commands::set_toggle_shortcut_paused,
             commands::get_app_version,
-            commands::open_release_url,
-            commands::get_update_state,
-            commands::check_for_update,
+            commands::open_url,
+            commands::update_state,
+            commands::check_update,
             commands::download_update,
-            commands::pause_update_download,
-            commands::cancel_update_download,
+            commands::pause_update,
+            commands::cancel_update,
             commands::install_update,
             commands::get_autostart_status,
             commands::set_autostart_enabled,

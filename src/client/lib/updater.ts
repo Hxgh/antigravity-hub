@@ -13,7 +13,6 @@ import {
 import {
   formatBytes,
   formatShortDate,
-  getUpdatePercent as kitGetUpdatePercent,
   isActionableUpdateState as kitIsActionableUpdateState,
   shouldRecheckUpdate,
   startUpdateLifecycle,
@@ -62,25 +61,7 @@ export function isActionableUpdateState(u: UpdateState): boolean {
   return kitIsActionableUpdateState(u);
 }
 
-export function getUpdateProgressFraction(u: UpdateState): number {
-  if (u.status === "ready" || u.status === "installing") return 1;
-  if (u.status === "downloading" || u.status === "paused") {
-    if (u.totalBytes > 0) {
-      return Math.min(1, Math.max(0.03, u.downloadedBytes / u.totalBytes));
-    }
-    return 0.08;
-  }
-  return 0;
-}
-
-export function getUpdatePercent(u: UpdateState): number {
-  const pct = kitGetUpdatePercent(u);
-  if (pct === null) return 0;
-  if (u.status === "downloading" || u.status === "paused") {
-    return Math.min(99, pct);
-  }
-  return pct;
-}
+export { getUpdatePercent } from "../kit/panel";
 
 export function formatUpdateBytes(bytes?: number | null): string {
   return formatBytes(bytes);
@@ -160,12 +141,8 @@ export function startUpdaterLifecycle(
   let announcedReadyVersion: string | null = null;
 
   return startUpdateLifecycle<UpdateState>({
-    getState: async () => {
-      const initial = await apiGetUpdateState();
-      setUpdaterSnapshot(initial);
-      return initial;
-    },
-    check: (silent) => triggerUpdateCheck(silent),
+    getState: apiGetUpdateState,
+    check: apiCheckForUpdate,
     subscribe: (cb) => subscribeUpdateState(cb),
     onState: (next) => {
       setUpdaterSnapshot(next);

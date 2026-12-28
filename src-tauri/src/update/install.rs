@@ -27,6 +27,8 @@ pub struct PreparedInstall {
     pub staging_root: PathBuf,
     pub staged_app: PathBuf,
     pub target_app: PathBuf,
+    #[cfg(target_os = "windows")]
+    sha256: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -107,7 +109,11 @@ pub fn current_install_target() -> Result<PathBuf, String> {
 #[cfg(target_os = "macos")]
 fn verify_dir_writable(dir: &Path) -> Result<(), String> {
     let probe = dir.join(format!(".ah-write-probe-{}", uuid::Uuid::new_v4()));
-    match fs::OpenOptions::new().create_new(true).write(true).open(&probe) {
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+    {
         Ok(file) => {
             drop(file);
             let _ = fs::remove_file(&probe);
@@ -120,7 +126,7 @@ fn verify_dir_writable(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub fn prepare_staged_bundle(
+pub(super) fn prepare_staged_bundle(
     archive_path: &Path,
     candidate: &UpdateCandidate,
     updates_dir: &Path,
@@ -245,11 +251,20 @@ fn prepare_staged_inner(
         BundleKind::MacAppTarGz | BundleKind::MacDmg => find_app_bundle(&unpack_dir)?,
     };
     verify_staged_app(&staged_app, candidate, target_app)?;
+    // Only touch the extracted copy after archive, identity, version and code checks.
+    if matches!(candidate.kind, BundleKind::MacAppTarGz | BundleKind::MacDmg) {
+        let _ = Command::new("xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&staged_app)
+            .output();
+    }
 
     Ok(PreparedInstall {
         staging_root: staging_root.to_path_buf(),
         staged_app,
         target_app: target_app.to_path_buf(),
+        #[cfg(target_os = "windows")]
+        sha256: candidate.sha256.clone(),
     })
 }
 
@@ -335,12 +350,6 @@ pub fn verify_staged_app(
         ));
     }
 
-    // Clear quarantine extended attribute from extracted bundle before signature verification / swap.
-    let _ = Command::new("xattr")
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(staged_app)
-        .output();
-
     let codesign_verify = Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(staged_app)
@@ -373,11 +382,12 @@ pub fn spawn_swap_and_relaunch(prepared: &PreparedInstall) -> Result<(), String>
             "nsis"
         };
         let script = r#"
-$pidToWait = [int]$args[0]
-$installer = $args[1]
-$target = $args[2]
-$staging = $args[3]
-$installDir = Split-Path -Parent $target
+$ErrorActionPreference = 'Stop'
+$pidToWait = [int]$env:AH_UPDATE_PID
+$installer = $env:AH_UPDATE_INSTALLER
+$target = $env:AH_UPDATE_TARGET
+$staging = $env:AH_UPDATE_STAGING
+$installDir = [IO.Path]::GetDirectoryName($target)
 $waited = 0
 while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
   if ($waited -ge 150) {
@@ -388,10 +398,12 @@ while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 }
 Start-Sleep -Milliseconds 300
 try {
-  if ($args[4] -eq 'msi') {
-    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $installer + '" /qn /norestart') -Wait -PassThru
+  $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+  if (!$hash -or $hash -ne $env:AH_UPDATE_SHA256) { throw 'Installer hash mismatch' }
+  if ($env:AH_UPDATE_KIND -eq 'msi') {
+    $proc = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList @('/i', "`"$installer`"", '/qn', '/norestart') -Wait -PassThru
   } else {
-    $proc = Start-Process -FilePath $installer -ArgumentList ('/S /D=' + $installDir) -Wait -PassThru
+    $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
   }
   if ($proc -and $proc.ExitCode -eq 0) {
     Start-Process -FilePath $target
@@ -409,11 +421,12 @@ try {
                 "-Command",
                 script,
             ])
-            .arg(std::process::id().to_string())
-            .arg(installer)
-            .arg(&prepared.target_app)
-            .arg(&prepared.staging_root)
-            .arg(installer_kind)
+            .env("AH_UPDATE_PID", std::process::id().to_string())
+            .env("AH_UPDATE_INSTALLER", installer)
+            .env("AH_UPDATE_TARGET", &prepared.target_app)
+            .env("AH_UPDATE_STAGING", &prepared.staging_root)
+            .env("AH_UPDATE_KIND", installer_kind)
+            .env("AH_UPDATE_SHA256", &prepared.sha256)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

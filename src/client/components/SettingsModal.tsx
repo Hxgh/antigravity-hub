@@ -780,7 +780,7 @@ export function SettingsModal({
     setBusyAction("checkUpdate");
     try {
       const res = await triggerUpdateCheck(false);
-      if (res.status === "available" || res.status === "ready") {
+      if (isActionableUpdateState(res)) {
         onOpenUpdate?.();
       } else if (res.status === "up_to_date") {
         onNotice?.(interpolate(t.toasts.updateUpToDateToast, { version: res.current }));
@@ -1314,7 +1314,7 @@ export function SettingsModal({
                         if (!isDesktop) return t.modals.aboutWebNotice;
                         if (updateState.status === "checking") return t.modals.updateChecking;
                         if (updateState.status === "up_to_date") {
-                          const ts = new Date(updateState.checkedAt * 1000).toLocaleTimeString([], {
+                          const ts = new Date(updateState.checked_at * 1000).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
                           });
@@ -1325,14 +1325,17 @@ export function SettingsModal({
                             version: updateState.version,
                           });
                         }
+                        if (updateState.status === "restart_required") return t.modals.updateRestartRequired;
                         if (updateState.status === "downloading") {
+                          if (!updateState.total) return interpolate(t.modals.updateDownloadingTitle, { version: updateState.version });
                           return interpolate(t.modals.updateBadgeDownloading, {
-                            pct: getUpdatePercent(updateState),
+                            pct: getUpdatePercent(updateState) ?? 0,
                           });
                         }
                         if (updateState.status === "paused") {
+                          if (!updateState.total) return interpolate(t.modals.updatePausedTitle, { version: updateState.version });
                           return interpolate(t.modals.updateBadgePaused, {
-                            pct: getUpdatePercent(updateState),
+                            pct: getUpdatePercent(updateState) ?? 0,
                           });
                         }
                         if (updateState.status === "ready") {
@@ -1366,11 +1369,11 @@ export function SettingsModal({
                                   ? t.modals.updateResume
                                   : updateState.status === "ready"
                                     ? t.modals.updateInstall
-                                    : updateState.status === "downloading"
+                                    : updateState.status === "downloading" && updateState.total > 0
                                       ? interpolate(t.modals.updateBadgeDownloading, {
-                                          pct: getUpdatePercent(updateState),
+                                          pct: getUpdatePercent(updateState) ?? 0,
                                         })
-                                      : t.modals.updateRetry}
+                                      : updateState.status === "error" ? t.modals.updateRetry : t.modals.settingsNavAbout}
                             </span>
                           </Button>
                         ) : (

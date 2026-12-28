@@ -11,7 +11,6 @@ import { interpolate, useI18n } from "../lib/i18n";
 import { TargetMark } from "../lib/targets";
 import {
   getUpdatePercent,
-  getUpdateProgressFraction,
   isActionableUpdateState,
 } from "../lib/updater";
 import { cn } from "../lib/utils";
@@ -52,31 +51,31 @@ export function AppTopBar({
 }: AppTopBarProps) {
   const { t } = useI18n();
   const showUpdateBtn = isDesktop && Boolean(onOpenUpdate) && isActionableUpdateState(updateState);
+  const pct = getUpdatePercent(updateState);
   let updateTooltip = "";
   if (updateState.status === "available") {
     updateTooltip = interpolate(t.modals.updateBadgeAvailable, { version: updateState.version });
   } else if (updateState.status === "downloading") {
-    updateTooltip = interpolate(t.modals.updateBadgeDownloading, {
-      pct: getUpdatePercent(updateState),
-    });
+    updateTooltip = pct === null
+      ? interpolate(t.modals.updateDownloadingTitle, { version: updateState.version })
+      : interpolate(t.modals.updateBadgeDownloading, { pct });
   } else if (updateState.status === "paused") {
-    updateTooltip = interpolate(t.modals.updateBadgePaused, {
-      pct: getUpdatePercent(updateState),
-    });
+    updateTooltip = pct === null
+      ? interpolate(t.modals.updatePausedTitle, { version: updateState.version })
+      : interpolate(t.modals.updateBadgePaused, { pct });
   } else if (updateState.status === "ready") {
     updateTooltip = interpolate(t.modals.updateBadgeReady, { version: updateState.version });
   } else if (updateState.status === "installing") {
     updateTooltip = t.modals.updateBadgeInstalling;
+  } else if (updateState.status === "restart_required") {
+    updateTooltip = t.modals.updateRestartRequired;
   } else if (updateState.status === "error") {
     updateTooltip = t.modals.updateBadgeError;
   }
-  const ringFraction = getUpdateProgressFraction(updateState);
-  const showRing =
-    updateState.status === "downloading" ||
-    updateState.status === "paused" ||
-    updateState.status === "ready" ||
-    updateState.status === "installing";
-  const ringOffset = UPDATE_RING_CIRCUMFERENCE * (1 - ringFraction);
+  const spinning = updateState.status === "installing" ||
+    (updateState.status === "downloading" && pct === null);
+  const showRing = spinning || pct !== null || updateState.status === "paused";
+  const ringOffset = UPDATE_RING_CIRCUMFERENCE * (spinning ? 0.7 : 1 - (pct ?? 0) / 100);
 
   return (
     <header
@@ -160,7 +159,7 @@ export function AppTopBar({
                 <button
                   type="button"
                   className={cn(
-                    "ah-icon-btn solid lg ah-update-btn",
+                    "ah-icon-btn ghost lg ah-update-btn",
                     updateState.status === "ready" && "is-ready",
                     updateState.status === "error" && "is-error",
                     updateState.status === "paused" && "is-paused"
@@ -170,7 +169,7 @@ export function AppTopBar({
                 >
                   {showRing && (
                     <svg
-                      className="ah-update-ring"
+                      className={cn("ah-update-ring kit-update-ring", spinning && "is-spinning")}
                       viewBox="0 0 24 24"
                       aria-hidden="true"
                     >
