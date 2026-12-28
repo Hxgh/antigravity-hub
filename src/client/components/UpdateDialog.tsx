@@ -1,5 +1,10 @@
-import { useCallback } from "react";
-import { formatVersionTransition, renderReleaseNotes } from "../kit/panel";
+import { useCallback, useEffect } from "react";
+import {
+  formatUpdateProgress,
+  formatVersionTransition,
+  renderReleaseNotes,
+  shouldAutoCloseUpdateModal,
+} from "../kit/panel";
 import { Download, ExternalLink, Loader2, Pause, Play, RefreshCw, RotateCw, X } from "lucide-react";
 import type { UpdateState } from "@shared/types";
 import { interpolate, useI18n } from "../lib/i18n";
@@ -8,7 +13,6 @@ import {
   confirmInstallUpdate,
   formatUpdateBytes,
   formatUpdateDate,
-  getUpdatePercent,
   openUpdateReleaseUrl,
   pauseUpdateDownload,
   startUpdateDownload,
@@ -27,17 +31,24 @@ import { Notice } from "./ui/notice";
 
 interface UpdateDialogProps {
   state: UpdateState;
+  appVersion?: string;
   onClose: () => void;
 }
 
-export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
+export function UpdateDialog({ state, appVersion, onClose }: UpdateDialogProps) {
   const { t } = useI18n();
   const u = state;
+  const shouldClose = shouldAutoCloseUpdateModal(u);
+
+  useEffect(() => {
+    if (shouldClose) onClose();
+  }, [shouldClose, onClose]);
 
   const targetVersion =
     "version" in u && u.version ? u.version : undefined;
   const currentVersion =
-    "current" in u && u.current ? u.current : undefined;
+    ("current" in u && u.current ? u.current : undefined) ?? (appVersion || undefined);
+  const versionBadge = formatVersionTransition(currentVersion, targetVersion);
   const publishedDate =
     "pub_date" in u ? formatUpdateDate(u.pub_date) : "";
   const releaseUrl =
@@ -49,17 +60,19 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
     if (node) renderReleaseNotes(node, notes, t.modals.updateEmptyNotes);
   }, [notes, t.modals.updateEmptyNotes]);
 
+  if (shouldClose) return null;
+
   let title = t.modals.settingsNavAbout;
   if (u.status === "available") {
-    title = interpolate(t.modals.updateAvailableTitle, { version: u.version });
+    title = t.modals.updateAvailableHead;
   } else if (u.status === "downloading") {
-    title = interpolate(t.modals.updateDownloadingTitle, { version: u.version });
+    title = t.modals.updateDownloadingHead;
   } else if (u.status === "paused") {
-    title = interpolate(t.modals.updatePausedTitle, { version: u.version });
+    title = t.modals.updatePausedHead;
   } else if (u.status === "ready") {
-    title = interpolate(t.modals.updateReadyTitle, { version: u.version });
+    title = t.modals.updateReadyHead;
   } else if (u.status === "installing") {
-    title = interpolate(t.modals.updateInstallingTitle, { version: u.version });
+    title = t.modals.updateInstallingHead;
   } else if (u.status === "restart_required") {
     title = t.modals.updateRestartRequired;
   } else if (u.status === "error") {
@@ -68,9 +81,10 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
     title = t.modals.updateChecking;
   }
 
-  const pct = getUpdatePercent(u);
+  const prog = formatUpdateProgress(u);
+  const pct = prog.percent;
   const totalSizeStr = formatUpdateBytes("total" in u ? u.total : null);
-  const downloadedStr = formatUpdateBytes("downloaded" in u ? u.downloaded : null);
+  const showMeta = (u.status === "available" || u.status === "ready") && (publishedDate || totalSizeStr);
 
   return (
     <Dialog
@@ -83,13 +97,13 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
         <DialogHeader className="bg-card px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 pr-6">
             <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
-            {currentVersion && targetVersion && (
+            {versionBadge && (
               <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-                {formatVersionTransition(currentVersion, targetVersion)}
+                {versionBadge}
               </Badge>
             )}
           </div>
-          {(publishedDate || totalSizeStr) && (
+          {showMeta && (
             <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
               {publishedDate && (
                 <span>{interpolate(t.modals.updateReleaseDate, { date: publishedDate })}</span>
@@ -101,8 +115,11 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
         </DialogHeader>
 
         <div className="min-h-0 space-y-3 overflow-y-auto px-5 py-4">
+          {u.status === "ready" && (
+            <Notice variant="warn" className="text-xs">{t.modals.updateReadyInstallWarning}</Notice>
+          )}
           {u.status === "restart_required" && (
-            <Notice variant="info" className="text-xs">{t.modals.updateRestartHint}</Notice>
+            <Notice variant="warn" className="text-xs">{t.modals.updateRestartHint}</Notice>
           )}
           {u.status === "error" && (
             <Notice role="alert" variant="error" className="wrap-anywhere text-xs">
@@ -112,18 +129,12 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
 
           {(u.status === "downloading" || u.status === "paused") && (
             <div className="space-y-1.5 rounded-lg border border-border bg-surface-subtle p-3">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span className="font-mono tabular-nums">
-                  {downloadedStr || "0 KB"}
-                  {totalSizeStr ? ` / ${totalSizeStr}` : ""}
+                  {[pct !== null ? `${pct}%` : "", prog.transferred].filter(Boolean).join(" · ")}
                 </span>
-                {u.status === "downloading" && u.speed_bps > 0 && (
-                  <span className="font-mono tabular-nums">{formatUpdateBytes(u.speed_bps)}/s</span>
-                )}
-                {pct !== null && (
-                  <span className="font-mono font-medium tabular-nums text-foreground">
-                    {pct}%
-                  </span>
+                {prog.speed && (
+                  <span className="font-mono tabular-nums">{prog.speed}</span>
                 )}
               </div>
               <div
@@ -151,7 +162,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
             </Notice>
           )}
 
-          {(notes !== undefined || u.status === "available" || u.status === "ready") && (
+          {(u.status === "available" || u.status === "ready") && (
             <div className="max-h-64 overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface-subtle/70 p-3.5">
               <div ref={notesRef} className="space-y-2 text-xs leading-relaxed wrap-anywhere [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-4 [&_code]:font-mono" />
             </div>
@@ -167,14 +178,14 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
             onClick={() => void openUpdateReleaseUrl(releaseUrl)}
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            <span>{t.modals.updateOpenRelease}</span>
+            <span>{t.modals.aboutOpenGithub}</span>
           </Button>
 
           <div className="flex flex-wrap items-center gap-2">
             {u.status === "available" && (
               <>
                 <Button type="button" variant="outline" size="sm" onClick={onClose}>
-                  {t.close}
+                  {t.modals.updateLater}
                 </Button>
                 <Button
                   type="button"
@@ -192,7 +203,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
               <>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   className="gap-1.5"
                   onClick={() => void cancelUpdateDownload()}
@@ -202,6 +213,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   size="sm"
                   className="gap-1.5"
                   onClick={() => void pauseUpdateDownload()}
@@ -216,7 +228,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
               <>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   className="gap-1.5"
                   onClick={() => void cancelUpdateDownload()}
@@ -256,9 +268,7 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
             {u.status === "installing" && (
               <Button type="button" size="sm" disabled className="gap-1.5">
                 <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                <span>
-                  {interpolate(t.modals.updateInstallingTitle, { version: u.version })}
-                </span>
+                <span>{t.modals.updateInstallingHead}</span>
               </Button>
             )}
 
@@ -287,7 +297,13 @@ export function UpdateDialog({ state, onClose }: UpdateDialogProps) {
               </>
             )}
 
-            {(u.status === "idle" || u.status === "checking" || u.status === "up_to_date" || u.status === "restart_required") && (
+            {u.status === "restart_required" && (
+              <Button type="button" size="sm" onClick={onClose}>
+                {t.close}
+              </Button>
+            )}
+
+            {u.status === "checking" && (
               <Button type="button" variant="outline" size="sm" onClick={onClose}>
                 {t.close}
               </Button>

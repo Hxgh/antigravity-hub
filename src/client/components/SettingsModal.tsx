@@ -1349,7 +1349,7 @@ export function SettingsModal({
                           });
                         }
                         if (updateState.status === "error") {
-                          return updateState.message;
+                          return <span className="text-destructive">{updateState.message}</span>;
                         }
                         return undefined;
                       })()}
@@ -1358,22 +1358,16 @@ export function SettingsModal({
                         isActionableUpdateState(updateState) && onOpenUpdate ? (
                           <Button
                             type="button"
+                            variant="outline"
                             size="default"
                             className="h-8 w-[var(--kit-control-w)] max-w-full gap-1.5 text-xs"
+                            disabled={updateState.status === "installing"}
                             onClick={onOpenUpdate}
                           >
                             <span>
-                              {updateState.status === "available"
-                                ? t.modals.updateDownload
-                                : updateState.status === "paused"
-                                  ? t.modals.updateResume
-                                  : updateState.status === "ready"
-                                    ? t.modals.updateInstall
-                                    : updateState.status === "downloading" && updateState.total > 0
-                                      ? interpolate(t.modals.updateBadgeDownloading, {
-                                          pct: getUpdatePercent(updateState) ?? 0,
-                                        })
-                                      : updateState.status === "error" ? t.modals.updateRetry : t.modals.settingsNavAbout}
+                              {updateState.status === "installing"
+                                ? t.modals.updateInstallingHead
+                                : t.modals.updateDetails}
                             </span>
                           </Button>
                         ) : (
@@ -1399,7 +1393,9 @@ export function SettingsModal({
                               {busyAction === "checkUpdate" ||
                               updateState.status === "checking"
                                 ? t.modals.updateChecking
-                                : t.modals.updateCheck}
+                                : updateState.status === "error"
+                                  ? t.modals.updateRetry
+                                  : t.modals.updateCheck}
                             </span>
                           </Button>
                         )

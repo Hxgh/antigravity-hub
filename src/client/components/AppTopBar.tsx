@@ -7,16 +7,12 @@ import {
   IconSettings,
 } from "./Icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import { describeUpdateTrigger } from "../kit/panel";
 import { interpolate, useI18n } from "../lib/i18n";
 import { TargetMark } from "../lib/targets";
-import {
-  getUpdatePercent,
-  isActionableUpdateState,
-} from "../lib/updater";
 import { cn } from "../lib/utils";
 
 const UPDATE_RING_RADIUS = 10.25;
-const UPDATE_RING_CIRCUMFERENCE = 2 * Math.PI * UPDATE_RING_RADIUS;
 
 interface AppTopBarProps {
   isDesktop: boolean;
@@ -50,8 +46,9 @@ export function AppTopBar({
   onOpenSettings,
 }: AppTopBarProps) {
   const { t } = useI18n();
-  const showUpdateBtn = isDesktop && Boolean(onOpenUpdate) && isActionableUpdateState(updateState);
-  const pct = getUpdatePercent(updateState);
+  const trig = describeUpdateTrigger(updateState);
+  const showUpdateBtn = isDesktop && Boolean(onOpenUpdate) && trig.visible;
+  const pct = trig.percent;
   let updateTooltip = "";
   if (updateState.status === "available") {
     updateTooltip = interpolate(t.modals.updateBadgeAvailable, { version: updateState.version });
@@ -72,10 +69,6 @@ export function AppTopBar({
   } else if (updateState.status === "error") {
     updateTooltip = t.modals.updateBadgeError;
   }
-  const spinning = updateState.status === "installing" ||
-    (updateState.status === "downloading" && pct === null);
-  const showRing = spinning || pct !== null || updateState.status === "paused";
-  const ringOffset = UPDATE_RING_CIRCUMFERENCE * (spinning ? 0.7 : 1 - (pct ?? 0) / 100);
 
   return (
     <header
@@ -160,16 +153,16 @@ export function AppTopBar({
                   type="button"
                   className={cn(
                     "ah-icon-btn ghost lg ah-update-btn",
-                    updateState.status === "ready" && "is-ready",
-                    updateState.status === "error" && "is-error",
-                    updateState.status === "paused" && "is-paused"
+                    (trig.tone === "ready" || trig.tone === "restart_required") && "is-ready",
+                    trig.tone === "error" && "is-error",
+                    trig.tone === "paused" && "is-paused"
                   )}
                   aria-label={updateTooltip}
                   onClick={onOpenUpdate}
                 >
-                  {showRing && (
+                  {trig.showRing && (
                     <svg
-                      className={cn("ah-update-ring kit-update-ring", spinning && "is-spinning")}
+                      className={cn("ah-update-ring kit-update-ring", trig.spinning && "is-spinning")}
                       viewBox="0 0 24 24"
                       aria-hidden="true"
                     >
@@ -184,18 +177,22 @@ export function AppTopBar({
                         cx="12"
                         cy="12"
                         r={UPDATE_RING_RADIUS}
-                        strokeDasharray={UPDATE_RING_CIRCUMFERENCE}
-                        strokeDashoffset={ringOffset}
+                        strokeDasharray={trig.ringDasharray}
+                        strokeDashoffset={trig.ringOffset}
                       />
                     </svg>
                   )}
                   <ArrowDownToLine strokeWidth={1.8} />
-                  {(updateState.status === "available" || updateState.status === "error") && (
+                  {trig.showDot && (
                     <span
                       aria-hidden="true"
                       className={cn(
                         "ah-update-dot",
-                        updateState.status === "error" ? "is-error" : "is-available"
+                        trig.tone === "error"
+                          ? "is-error"
+                          : trig.tone === "paused"
+                            ? "is-paused"
+                            : "is-available"
                       )}
                     />
                   )}

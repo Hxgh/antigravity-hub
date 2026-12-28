@@ -31,6 +31,7 @@ import {
   batchAccountAction,
   clearWebPairingTicket,
   deleteAccount,
+  getAppVersion,
   getAuthStatus,
   getDashboard,
   getProbeBatchStatus,
@@ -217,6 +218,7 @@ export function App() {
   const [showImport, setShowImport] = useState(false);
   const [showT3Apply, setShowT3Apply] = useState(false);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
   const [exportTarget, setExportTarget] = useState<{ ids: string[]; email?: string } | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsSection | null>(null);
   const updateState = useUpdaterState();
@@ -284,6 +286,15 @@ export function App() {
   }, []);
 
   useEffect(() => installDesktopHardening(isDesktop), [isDesktop]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    void getAppVersion()
+      .then((v) => { if (active) setAppVersion(v); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [isDesktop]);
 
   useEffect(() => {
     return startUpdaterLifecycle(isDesktop, {
@@ -2253,6 +2264,7 @@ export function App() {
       {showUpdateDialog && (
         <UpdateDialog
           state={updateState}
+          appVersion={appVersion}
           onClose={() => setShowUpdateDialog(false)}
         />
       )}

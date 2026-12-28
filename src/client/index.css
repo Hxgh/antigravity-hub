@@ -58,7 +58,7 @@
   --tb-r: var(--ctl-r);
   --ease: var(--kit-ease);
   --dur-fast: var(--kit-dur);
-  --dur-enter: 160ms;
+  --dur-enter: 140ms;
   --mono: var(--kit-mono);
 }
 
@@ -1039,6 +1039,10 @@ html.os-macos .ah-controls-bar {
   color: var(--muted-foreground);
 }
 
+.ah-icon-btn.ah-update-btn.is-error {
+  color: var(--status-danger);
+}
+
 .ah-icon-btn.lg svg.ah-update-ring {
   position: absolute;
   inset: 2px;
@@ -1098,12 +1102,20 @@ html.os-macos .ah-controls-bar {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  border: 1.5px solid var(--soft);
+  border: 1.5px solid var(--bg);
   pointer-events: none;
+}
+
+.ah-update-btn:hover .ah-update-dot {
+  border-color: var(--soft);
 }
 
 .ah-update-dot.is-available {
   background: var(--foreground);
+}
+
+.ah-update-dot.is-paused {
+  background: var(--muted-foreground);
 }
 
 .ah-update-dot.is-error {
