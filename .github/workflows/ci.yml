@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Hxgh/tauri-kit
-          ref: 9098aec9999d3d09d60320c29d162d179efb5914
+          ref: ed0cc1d5120dc84f8a123c69e1486d5b749fb3b6
           path: _tauri-kit
           persist-credentials: false
 
@@ -65,7 +65,7 @@ jobs:
           kit="_tauri-kit/.agents/skills/tauri-kit/scripts"
           node "$kit/sync.mjs" check "$PWD/src-tauri/src/kit" --tracked --require-current
           node "$kit/sync.mjs" check "$PWD/src/client/kit" --tracked --require-current
-          node "$kit/check-icon.mjs" src-tauri/icons/icon.ico
+          node "$kit/check-icon.mjs" src-tauri/icons/icon.ico --tray src-tauri/icons/tray-template.png
           node --input-type=module -e '
             import { readFileSync } from "node:fs";
             import { validateConfig } from "./_tauri-kit/.agents/skills/tauri-kit/assets/release-pack.mjs";
