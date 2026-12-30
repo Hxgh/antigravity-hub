@@ -349,9 +349,25 @@ fn windows_taskbar_is_light() -> bool {
 
 #[cfg(windows)]
 fn windows_tray_icon_size() -> usize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    use windows_sys::Win32::UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::{FindWindowW, GetSystemMetrics, SM_CXSMICON},
+    };
 
-    let raw = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    let raw = unsafe {
+        let tray = FindWindowW(class.as_ptr(), std::ptr::null());
+        let dpi = if tray.is_null() {
+            0
+        } else {
+            GetDpiForWindow(tray)
+        };
+        if dpi > 0 {
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+        } else {
+            GetSystemMetrics(SM_CXSMICON)
+        }
+    };
     if raw <= 0 {
         32
     } else {
