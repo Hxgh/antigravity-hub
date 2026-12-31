@@ -118,7 +118,7 @@ function stripCommentsAndTests(rsSource) {
   const csp = tauriConf?.app?.security?.csp;
   if (typeof csp !== "string" || !csp.includes("default-src 'self'")) {
     fail("strict-csp", "src-tauri/tauri.conf.json must set app.security.csp with default-src 'self'");
-  } else if (/(?:https?:\/\/|\s\*|connect-src\s+[^;]*https?:)/i.test(csp)) {
+  } else if (/(?:https?:\/\/|\s\*|connect-src\s+[^;]*https?:)/i.test(csp.replace(/\bhttp:\/\/ipc\.localhost(?=$|[\s;])/gi, ""))) {
     fail("strict-csp", `src-tauri/tauri.conf.json CSP permits external origins: ${csp}`);
   }
 }

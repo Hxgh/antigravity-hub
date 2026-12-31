@@ -429,7 +429,7 @@ export const zhCN = {
     saving: "同步中...",
     saveAndSync: "保存并同步",
     settingsTitle: "设置",
-    settingsNavGeneral: "通用",
+    settingsNavGeneral: "常规",
     settingsNavWindow: "窗口与启动",
     appearanceLabel: "外观",
     appearanceHint: "切换浅色、深色或随系统变化",

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { isTauriRuntime } from "../api";
-import { applyTheme, resolveTheme, type ThemeMode } from "../kit/settings";
+import { applyTheme, resolveTheme, watchSystemTheme, type ThemeMode } from "../kit/settings";
 
 export type { ThemeMode };
 export type ResolvedTheme = "light" | "dark";
@@ -70,13 +70,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setResolved(applyThemeToDocument(mode));
     syncNativeWindowTheme(mode);
     if (mode !== "system") return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => {
+    return watchSystemTheme(() => {
       setResolved(applyThemeToDocument("system"));
       syncNativeWindowTheme("system");
-    };
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    });
   }, [mode]);
 
   return (

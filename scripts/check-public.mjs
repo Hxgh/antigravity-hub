@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 
 const binaryExtensions = new Set([".png", ".ico", ".icns"]);
+const allowedSymlinks = new Map([["CLAUDE.md", "AGENTS.md"]]);
 const localFiles = /^(?:\.env(?:\..*)?|pool\.json|settings\.json|client-settings\.json|sessions\.json|window-state\.json|desktop-instance\.port|antigravity-.*\.json|.*\.json\.bak-.*|.*\.(?:pem|key|p12|pfx|sqlite3?|db|log)|.*(?:token|credentials|secret).*)$/i;
 const sensitiveAuthJson = /auth.*\.json$/i;
 const safeJsonHint = /(?:example|fixture|schema)/i;
@@ -69,6 +70,10 @@ for (const path of new Set(paths)) {
   const location = join(root, path);
   const stat = lstatSync(location, { throwIfNoEntry: false });
   if (!stat) continue; // Tracked deletion in the working tree.
+
+  if (stat.isSymbolicLink() && allowedSymlinks.get(path) === readlinkSync(location)) {
+    continue;
+  }
 
   let sensitiveName = false;
   reportMatches(path, () => { sensitiveName = true; });
