@@ -15,8 +15,12 @@ export const MESSAGES: Record<Locale, Messages> = {
 const STORAGE_KEY = "t3-am-locale";
 
 export function detectSystemLocale(): Locale {
-  if (typeof window === "undefined") return "zh-CN";
-  return window.navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
+  if (typeof window === "undefined") return "en-US";
+  const langs = window.navigator.languages?.length
+    ? window.navigator.languages
+    : [window.navigator.language];
+  const match = langs.find((lang) => /^(zh|en)(-|$)/i.test(lang || ""));
+  return /^zh(-|$)/i.test(match || "") ? "zh-CN" : "en-US";
 }
 
 export function getInitialLocalePreference(): LocalePreference {

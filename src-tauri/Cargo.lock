@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "t3-antigravity-manager"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "chrono",

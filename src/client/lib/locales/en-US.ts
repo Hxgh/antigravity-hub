@@ -652,7 +652,7 @@ export const enUS: Messages = {
     updateRestartRequired: "Restart required",
     updateRestartHint: "Quit Antigravity Hub to finish the update. It will reopen automatically.",
     updateReleaseDate: "Released {date}",
-    updateDownload: "Download Update",
+    updateDownload: "Update & Restart",
     updateResume: "Resume Download",
     updatePause: "Pause",
     updateCancelDownload: "Cancel",

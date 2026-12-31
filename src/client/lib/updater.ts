@@ -11,6 +11,7 @@ import {
   subscribeUpdateState,
 } from "../api";
 import {
+  createAutoInstallTracker,
   formatBytes,
   formatShortDate,
   isActionableUpdateState as kitIsActionableUpdateState,
@@ -26,6 +27,7 @@ export const RESUME_IDLE_DELAY_MS = 10_000;
 
 let currentState: UpdateState = { status: "idle" };
 const listeners = new Set<() => void>();
+const autoInstall = createAutoInstallTracker();
 
 function notifyListeners() {
   for (const fn of listeners) {
@@ -35,7 +37,11 @@ function notifyListeners() {
 
 export function setUpdaterSnapshot(next: UpdateState) {
   currentState = next;
+  const shouldInstall = autoInstall.shouldTriggerInstall(next);
   notifyListeners();
+  if (shouldInstall) {
+    void confirmInstallUpdate().catch(() => {});
+  }
 }
 
 export function getUpdaterSnapshot(): UpdateState {
@@ -94,6 +100,16 @@ export async function triggerUpdateCheck(silent = false): Promise<UpdateState> {
   return next;
 }
 
+export async function startAutoUpdateDownload(): Promise<UpdateState> {
+  autoInstall.arm();
+  try {
+    return await startUpdateDownload();
+  } catch (err) {
+    autoInstall.disarm();
+    throw err;
+  }
+}
+
 export async function startUpdateDownload(): Promise<UpdateState> {
   const next = await apiDownloadUpdate();
   setUpdaterSnapshot(next);
@@ -101,12 +117,14 @@ export async function startUpdateDownload(): Promise<UpdateState> {
 }
 
 export async function pauseUpdateDownload(): Promise<UpdateState> {
+  autoInstall.disarm();
   const next = await apiPauseUpdateDownload();
   setUpdaterSnapshot(next);
   return next;
 }
 
 export async function cancelUpdateDownload(): Promise<UpdateState> {
+  autoInstall.disarm();
   const next = await apiCancelUpdateDownload();
   setUpdaterSnapshot(next);
   return next;

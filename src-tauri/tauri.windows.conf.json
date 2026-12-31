@@ -11,6 +11,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
       },
       "wix": {

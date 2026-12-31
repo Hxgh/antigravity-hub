@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import {
   formatUpdateProgress,
+  formatUpdateTrustLine,
   formatVersionTransition,
   renderReleaseNotes,
   shouldAutoCloseUpdateModal,
@@ -15,6 +16,7 @@ import {
   formatUpdateDate,
   openUpdateReleaseUrl,
   pauseUpdateDownload,
+  startAutoUpdateDownload,
   startUpdateDownload,
   triggerUpdateCheck,
 } from "../lib/updater";
@@ -84,7 +86,12 @@ export function UpdateDialog({ state, appVersion, onClose }: UpdateDialogProps) 
   const prog = formatUpdateProgress(u);
   const pct = prog.percent;
   const totalSizeStr = formatUpdateBytes("total" in u ? u.total : null);
-  const showMeta = (u.status === "available" || u.status === "ready") && (publishedDate || totalSizeStr);
+  const trustLine = formatUpdateTrustLine({
+    license: "MIT",
+    minisign: "required",
+    locale: t.modals.updateInstall === "安装并重启" ? "zh-CN" : "en",
+  });
+  const showMeta = u.status === "available" || u.status === "ready";
 
   return (
     <Dialog
@@ -110,6 +117,8 @@ export function UpdateDialog({ state, appVersion, onClose }: UpdateDialogProps) 
               )}
               {publishedDate && totalSizeStr && <span aria-hidden="true">·</span>}
               {totalSizeStr && <span className="font-mono tabular-nums">{totalSizeStr}</span>}
+              {(publishedDate || totalSizeStr) && <span aria-hidden="true">·</span>}
+              <span>{trustLine}</span>
             </p>
           )}
         </DialogHeader>
@@ -191,7 +200,7 @@ export function UpdateDialog({ state, appVersion, onClose }: UpdateDialogProps) 
                   type="button"
                   size="sm"
                   className="gap-1.5"
-                  onClick={() => void startUpdateDownload()}
+                  onClick={() => void startAutoUpdateDownload()}
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{t.modals.updateDownload}</span>

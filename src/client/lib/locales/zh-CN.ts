@@ -650,7 +650,7 @@ export const zhCN = {
     updateRestartRequired: "需要重启完成更新",
     updateRestartHint: "退出 Antigravity Hub 后将完成更新并自动重新打开。",
     updateReleaseDate: "发布于 {date}",
-    updateDownload: "下载更新",
+    updateDownload: "立即更新并重启",
     updateResume: "继续下载",
     updatePause: "暂停下载",
     updateCancelDownload: "取消下载",
