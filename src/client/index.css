@@ -356,7 +356,8 @@ html.os-windows {
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+    color var(--dur-fast) var(--ease),
+    transform 100ms var(--ease);
 }
 
 .ah-icon-btn svg {
