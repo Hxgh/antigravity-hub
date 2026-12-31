@@ -220,8 +220,16 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
   height: 14px;
 }
 
+:root[data-header="compact"] .ah-identity {
+  gap: 6px;
+}
+
 :root[data-header="compact"] .ah-toolbar {
-  gap: 5px;
+  gap: 3px;
+}
+
+:root[data-header="compact"] .ah-toolbar-sep {
+  height: 14px;
 }
 
 :root[data-header="compact"] .ah-brand-mark,
@@ -231,7 +239,8 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
 }
 
 :root[data-header="compact"] .ah-brand-name {
-  font-size: 13.5px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 :root[data-header="compact"] .ah-icon-btn.lg {
@@ -239,8 +248,8 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
 }
 
 :root[data-header="compact"] .ah-icon-btn.lg svg:not(.ah-update-ring) {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 :root[data-header="compact"] .ah-icon-btn.lg:not(.is-active) {
@@ -249,10 +258,16 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
   color: var(--muted-foreground);
 }
 
-:root[data-header="compact"] .ah-icon-btn.lg:not(.is-active):hover:not(:disabled) {
+:root[data-header="compact"] .ah-icon-btn.lg:not(.is-active):is(:hover:not(:disabled), [aria-expanded="true"], [aria-pressed="true"]) {
   background: var(--soft);
   border-color: transparent;
   color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-header="compact"] .ah-icon-btn.lg:active:not(:disabled):not([aria-haspopup]) {
+    transform: scale(0.97);
+  }
 }
 
 :root[data-header="compact"] .ah-update-dot {
