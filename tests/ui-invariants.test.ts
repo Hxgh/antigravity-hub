@@ -300,8 +300,8 @@ describe("UI visual and interaction invariants", () => {
   it("aligns monochrome kit/theme.css tokens, flat border layering, and settings/topbar layout", () => {
     const css = readFileSync(new URL("../src/client/index.css", import.meta.url), "utf8");
     const kitTheme = readFileSync(new URL("../src/client/kit/theme.css", import.meta.url), "utf8");
-    expect(kitTheme).toContain("--kit-paper: #fafafa;");
-    expect(kitTheme).toContain("--kit-bg: light-dark(var(--kit-paper), #090909);");
+    expect(kitTheme).toContain("--kit-paper: #fcfcfc;");
+    expect(kitTheme).toContain("--kit-bg: light-dark(var(--kit-paper), #000000);");
     expect(kitTheme).toContain("--kit-title-height: 52px;");
     expect(kitTheme).toContain(':root[data-header="compact"]');
 
