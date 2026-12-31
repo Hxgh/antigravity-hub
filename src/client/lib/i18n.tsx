@@ -15,7 +15,7 @@ export const MESSAGES: Record<Locale, Messages> = {
 const STORAGE_KEY = "t3-am-locale";
 
 export function detectSystemLocale(): Locale {
-  if (typeof window === "undefined") return "en-US";
+  if (typeof window === "undefined") return "zh-CN";
   const langs = window.navigator.languages?.length
     ? window.navigator.languages
     : [window.navigator.language];
