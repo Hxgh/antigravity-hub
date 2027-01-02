@@ -254,7 +254,7 @@ describe("updater UI and localization parity", () => {
         onOpenSettings: vi.fn(),
       })
     );
-    expect(downloadingHtml).toContain("ghost lg ah-update-btn");
+    expect(downloadingHtml).toContain("solid lg ah-update-btn is-downloading has-ring");
     expect(downloadingHtml).toContain('r="10.25"');
     expect(downloadingHtml).toContain("ah-update-ring-fill");
     expect(downloadingHtml).toContain('aria-label="Settings"');

@@ -253,15 +253,17 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
 }
 
 :root[data-header="compact"] .ah-icon-btn.lg:not(.is-active) {
+  --ah-dot-ring: var(--bg);
   border-color: transparent;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--ah-tb-color, var(--muted-foreground));
 }
 
 :root[data-header="compact"] .ah-icon-btn.lg:not(.is-active):is(:hover:not(:disabled), [aria-expanded="true"], [aria-pressed="true"]) {
+  --ah-dot-ring: var(--soft);
   background: var(--soft);
   border-color: transparent;
-  color: var(--foreground);
+  color: var(--ah-tb-color, var(--foreground));
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -270,12 +272,16 @@ html.os-macos[data-header="compact"]:not(.is-fullscreen) .ah-topbar::before {
   }
 }
 
+:root[data-header="compact"] .ah-icon-btn.ah-update-btn.has-ring svg:not(.ah-update-ring) {
+  width: 11.5px;
+  height: 11.5px;
+}
+
 :root[data-header="compact"] .ah-update-dot {
   top: 3px;
   right: 3px;
   width: 5.5px;
   height: 5.5px;
-  border-color: var(--bg);
 }
 
 .ah-identity {
@@ -387,14 +393,17 @@ html.os-windows {
 }
 
 .ah-icon-btn.solid {
+  --ah-dot-ring: var(--soft);
   border-color: var(--border);
   background: var(--soft);
-  color: var(--foreground);
+  color: var(--ah-tb-color, var(--foreground));
 }
 
 .ah-icon-btn.solid:hover:not(:disabled) {
+  --ah-dot-ring: var(--elevated);
   background: var(--elevated);
   border-color: var(--line-strong);
+  color: var(--ah-tb-color, var(--foreground));
 }
 
 .ah-icon-btn.is-active {
@@ -1046,17 +1055,27 @@ html.os-macos .ah-controls-bar {
   overflow: visible;
 }
 
-.ah-icon-btn.ah-update-btn {
-  border: 0;
+.ah-icon-btn.ah-update-btn.is-available,
+.ah-icon-btn.ah-update-btn.is-downloading,
+.ah-icon-btn.ah-update-btn.is-installing,
+.ah-icon-btn.ah-update-btn.is-ready {
+  --ah-tb-color: var(--foreground);
   color: var(--foreground);
 }
 
 .ah-icon-btn.ah-update-btn.is-paused {
+  --ah-tb-color: var(--muted-foreground);
   color: var(--muted-foreground);
 }
 
 .ah-icon-btn.ah-update-btn.is-error {
+  --ah-tb-color: var(--status-danger);
   color: var(--status-danger);
+}
+
+.ah-icon-btn.ah-update-btn.has-ring svg:not(.ah-update-ring) {
+  width: 13px;
+  height: 13px;
 }
 
 .ah-icon-btn.lg svg.ah-update-ring {
@@ -1070,7 +1089,7 @@ html.os-macos .ah-controls-bar {
 
 .ah-update-ring-track {
   fill: none;
-  stroke: var(--border);
+  stroke: var(--line-strong);
   stroke-width: 1.75;
 }
 
@@ -1092,7 +1111,9 @@ html.os-macos .ah-controls-bar {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .ah-update-ring.is-spinning {
+  .ah-update-ring.is-spinning,
+  .ah-update-btn.is-indeterminate .ah-update-ring,
+  .ah-update-btn.is-installing .ah-update-ring {
     animation: ah-update-spin 1.1s linear infinite;
   }
 
@@ -1118,12 +1139,8 @@ html.os-macos .ah-controls-bar {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  border: 1.5px solid var(--bg);
+  border: 1.5px solid var(--ah-dot-ring, var(--soft));
   pointer-events: none;
-}
-
-.ah-update-btn:hover .ah-update-dot {
-  border-color: var(--soft);
 }
 
 .ah-update-dot.is-available {
@@ -1136,4 +1153,18 @@ html.os-macos .ah-controls-bar {
 
 .ah-update-dot.is-error {
   background: var(--status-danger);
+}
+
+@media (max-width: 600px) {
+  .ah-icon-btn.ah-update-btn.has-ring svg:not(.ah-update-ring) {
+    width: 11.5px;
+    height: 11.5px;
+  }
+
+  .ah-update-dot {
+    top: 3px;
+    right: 3px;
+    width: 5.5px;
+    height: 5.5px;
+  }
 }

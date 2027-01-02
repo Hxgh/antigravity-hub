@@ -1,4 +1,4 @@
-import { ArrowDownToLine } from "lucide-react";
+import { ArrowDownToLine, Check } from "lucide-react";
 import type { UpdateState } from "@shared/types";
 import {
   AntigravityMark,
@@ -7,7 +7,7 @@ import {
   IconSettings,
 } from "./Icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
-import { describeUpdateTrigger } from "../kit/panel";
+import { describeUpdateTrigger, getUpdateTriggerClasses } from "../kit/panel";
 import { interpolate, useI18n } from "../lib/i18n";
 import { TargetMark } from "../lib/targets";
 import { cn } from "../lib/utils";
@@ -152,10 +152,8 @@ export function AppTopBar({
                 <button
                   type="button"
                   className={cn(
-                    "ah-icon-btn ghost lg ah-update-btn",
-                    (trig.tone === "ready" || trig.tone === "restart_required") && "is-ready",
-                    trig.tone === "error" && "is-error",
-                    trig.tone === "paused" && "is-paused"
+                    "ah-icon-btn solid lg ah-update-btn",
+                    ...getUpdateTriggerClasses(trig)
                   )}
                   aria-label={updateTooltip}
                   onClick={onOpenUpdate}
@@ -182,7 +180,11 @@ export function AppTopBar({
                       />
                     </svg>
                   )}
-                  <ArrowDownToLine strokeWidth={1.8} />
+                  {trig.tone === "ready" || trig.tone === "restart_required" ? (
+                    <Check strokeWidth={1.8} className="kit-update-glyph-ready" />
+                  ) : (
+                    <ArrowDownToLine strokeWidth={1.8} className="kit-update-glyph" />
+                  )}
                   {trig.showDot && (
                     <span
                       aria-hidden="true"
