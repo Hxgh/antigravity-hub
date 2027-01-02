@@ -1244,7 +1244,9 @@ export function SettingsModal({
                         description={
                           autoStart && !autoStart.supported
                             ? autoStart.reason ?? t.modals.autoStartUnsupported
-                            : t.modals.autoStartHint
+                            : closeToTray
+                              ? t.modals.autoStartHint
+                              : t.modals.autoStartWindowHint
                         }
                       >
                         <Switch

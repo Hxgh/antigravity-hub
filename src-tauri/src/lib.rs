@@ -161,11 +161,8 @@ pub fn run() {
                                 .set_activation_policy(tauri::ActivationPolicy::Accessory);
                         }
                     } else {
-                        #[cfg(target_os = "macos")]
-                        {
-                            let _ = app.handle().hide();
-                        }
-                        let _ = main_win.hide();
+                        let _ = main_win.show();
+                        let _ = main_win.set_focus();
                     }
                 } else {
                     let _ = main_win.show();
